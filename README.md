@@ -59,9 +59,11 @@
 строже, и пограничные пары помечаются как «похожий интерфейс, проверьте
 вручную», а не как копия.
 
-Работы, из которых извлеклось меньше 30 слов (скан, PDF со сломанной кодировкой
-шрифта), выводятся из текстового сравнения и помечаются отдельно – иначе целая
-пачка сканов обвинялась бы в списывании друг у друга.
+Если после нормализации осталось меньше 30 слов, оформление проверяют вручную.
+Система пропускает текстовое сравнение и критерии ГОСТ, но сохраняет отпечаток
+и в полном режиме сравнивает доступные изображения. Ошибки чтения PDF и сбои
+конвертации видны в ведомости. Такие файлы не получают оценку, не учитываются
+в среднем и не попадают в базу отпечатков.
 
 ---
 
@@ -214,6 +216,11 @@ gunicorn --workers=1 --threads=8 --timeout=300 -b 0.0.0.0:5000 app:app
 У учётных записей, созданных до появления `delete_all`, это право выключено:
 администратор включает его явно в разделе **Пользователи**.
 
+Удаление отдельной проверки сохраняет её отпечатки. Массовая очистка своих
+данных по праву `delete_own` удаляет также собственные отпечатки. История,
+HTML-файлы и выбранные для очистки отпечатки удаляются вместе. При сбое
+хранилища изменения откатываются.
+
 ### Группы преподавателей
 
 Кафедра ведёт один курс вдвоём, и работа, сданная одному преподавателю, для
@@ -347,16 +354,30 @@ curl -H "X-API-Key: $AU_API_KEY" http://localhost:5000/api/v1/jobs/<job_id>/expo
 Режим **Полная замена** удаляет текущие данные, поэтому требует `delete_all`,
 ввода логина администратора и отсутствия выполняющихся проверок.
 Перед записью приложение проверяет полноту и структуру дампа. Реквизиты администратора,
-выполняющего импорт, сохраняются. JSON из раздела **База отчётов** загружается на
-той же странице в режиме добавления отпечатков. Перед переносом через JSON заведите
-учётные записи преподавателей с исходными логинами. Отсутствующие логины резервируются за архивом.
-После восстановления базы скопируйте соответствующие HTML-отчёты в каталог `reports/`.
+выполняющего импорт, сохраняются.
+
+При объединении одинаковые проверки и отпечатки пропускаются. Если номер проверки
+или ключ отпечатка уже занят записью с другими данными, весь импорт отменяется.
+При полной замене удаляются HTML-файлы исключённых и изменённых проверок.
+Скопируйте нужные HTML-файлы из той же резервной копии в `reports/`. У новых
+проверок сервер сверяет SHA-256 файла перед выдачей HTML и PDF.
+
+JSON из раздела **База отчётов** загружается на той же странице. В новых файлах
+`owner_ids` связывает логины с идентификаторами учётных записей. Если идентификатор
+отсутствует или отличается, приложение попросит сверить владельцев. Убедитесь,
+что по обе стороны переноса это одни и те же люди, и введите нужные логины
+через запятую в поле **Подтверждение владельцев для JSON**. Подтверждение не
+разрешает перезапись. Создайте нужные учётные записи до переноса, так как
+отсутствующие логины резервируются за архивом.
 Если используется обратный прокси, его лимит размера
 запроса для страницы импорта должен вмещать файл дампа.
 
-После обновления на версию с идентификаторами учётных записей пользователям
-понадобится войти заново. Действующие ключи API сохраняют силу. В хранилище и
-новых дампах сохраняются их хеши. Логин удалённой учётной записи резервируется,
+После установки этой версии пользователям понадобится один раз войти заново.
+При самостоятельной смене пароля сохраняется вход только в текущем браузере.
+Сброс администратором и блокировка отзывают все сессии учётной записи.
+Восстановление SQL не возвращает старые сессии. Смена пароля не отзывает
+ключи API. В хранилище и новых дампах сохраняются их хеши.
+Логин удалённой учётной записи резервируется,
 чтобы её история оставалась за прежним владельцем.
 
 Каталоги `memory/`, `reports/` и файл `.env` – это состояние времени
@@ -495,9 +516,11 @@ alike **by design**, not because they were copied. Those get a stricter bar, and
 borderline pairs are flagged as "similar interface, check manually" rather than
 as a copy.
 
-Reports yielding fewer than 30 extracted words (a scan, a PDF with a broken font
-encoding) are excluded from text comparison and flagged separately – otherwise a
-batch of scans would accuse itself of wholesale plagiarism.
+Reports with fewer than 30 words after normalization require manual grading.
+They skip text comparison and GOST checks. Their fingerprints are stored and
+full mode still compares any extracted images. Files that fail to open or
+convert appear with an error in the roster. They receive no grade, contribute
+to no average and add no fingerprints.
 
 ---
 
@@ -652,6 +675,10 @@ current administrator's login.
 Accounts created before `delete_all` was introduced do not receive it
 implicitly; enable it explicitly under **Пользователи** (Users).
 
+Deleting one check keeps its fingerprints. Clearing the caller's own data with
+`delete_own` also deletes their fingerprints. History, HTML reports and the selected
+fingerprints are removed together. A storage failure rolls back the operation.
+
 ### Teacher groups
 
 Two teachers running one course cannot see each other's submissions: the
@@ -789,13 +816,26 @@ The importer parses the dump with its own parser and **never executes it** –
 **Полная замена** (full replacement) is destructive and therefore requires
 `delete_all`, the administrator's typed login, and no processing checks.
 The importer validates the backup before applying it and preserves the credentials
-of the administrator performing the import. The same page imports fingerprint JSON
-from **База отчётов** in merge mode. Before importing JSON, set up the teachers' accounts
-under their original logins. Missing logins are reserved for the archived records.
-After restoring the database, copy its HTML reports into `reports/`.
+of the administrator performing the import.
+
+Merge skips identical jobs and fingerprints. Different data under an existing job ID
+or fingerprint key cancels the entire import. Full replacement removes the HTML
+files of changed and removed jobs. Copy the corresponding files from the same
+backup into `reports/`. For new jobs the server verifies the HTML file's SHA-256
+before serving HTML or generating a PDF.
+
+The same page imports fingerprint JSON from **База отчётов**. New exports include
+`owner_ids` mapping logins to account IDs. When IDs are absent or differ, check
+that these logins belong to the same people on both installations. Enter the
+verified logins, separated by commas, under **Подтверждение владельцев для JSON**.
+Confirmation cannot override a fingerprint conflict. Create accounts before
+importing, as missing logins are reserved for archived records.
 For a large backup, allow its request size on the import route at the reverse proxy.
 
-On upgrading to account IDs, users sign in again. Existing API keys continue to work.
+Users sign in again once after upgrading to versioned sessions. A password change
+keeps only the changing browser signed in. An administrator reset or account block
+revokes all of the account's browser sessions. SQL restore cannot reactivate old
+sessions. Password changes leave API keys in place.
 Storage and new backups hold their hashes. Deleted logins stay reserved so their
 history stays with the original owner.
 

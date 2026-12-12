@@ -117,6 +117,8 @@ def normalize_user(user: dict) -> dict:
     legacy = not user.get('account_id')
     if legacy:
         user['account_id'] = secrets.token_hex(16)
+    if user['state'] != 'deleted' and not user.get('session_version'):
+        user['session_version'] = secrets.token_hex(16)
     key = user.get('api_key')
     if key and (legacy or not re.fullmatch(r'sha256:[0-9a-f]{64}', key)):
         user['api_key'] = _api_digest(key)
@@ -219,6 +221,7 @@ def create_user(login: str, fio: str, password: str, role: str = 'teacher',
     user = {
         'login':         login,
         'account_id':    secrets.token_hex(16),
+        'session_version': secrets.token_hex(16),
         'fio':           fio,
         'email':         email,
         'role':          role,
@@ -240,21 +243,25 @@ def create_user(login: str, fio: str, password: str, role: str = 'teacher',
 
 
 def set_password(login: str, password: str, must_change: bool = False, *,
-                 current: str | None = None) -> bool:
+                 current: str | None = None, expected_version: str | None = None) -> str | None:
+    """Revoke all old cookies atomically. Only the changing browser gets the new version."""
     with _edit_user(login) as user:
         if not user or user['state'] == 'deleted':
-            return False
+            return None
+        if expected_version is not None and user.get('session_version') != expected_version:
+            return None
         if current is not None:
             if user['state'] == 'blocked' or not check_password_hash(user['password_hash'], current):
-                return False
+                return None
             if password == current:
                 raise ValueError('Новый пароль должен отличаться от текущего')
-        user.update(password_hash=generate_password_hash(password),
+        version = secrets.token_hex(16)
+        user.update(password_hash=generate_password_hash(password), session_version=version,
                     must_change=must_change, pw_changed_at=datetime.now().strftime(_STAMP),
                     fail_count=0, locked_until='')
         if user['state'] != 'blocked':
             user['state'] = 'pending' if must_change else 'active'
-    return True
+    return version
 
 
 def mark_release_seen(login: str, account_id: str, version: str) -> bool:
@@ -280,6 +287,7 @@ def toggle_blocked(login: str):
         blocking = user['state'] != 'blocked'
         if blocking:
             user['state'] = 'blocked'
+            user['session_version'] = secrets.token_hex(16)
         else:
             user['state'] = 'pending' if user.get('must_change') else 'active'
             user.update(fail_count=0, locked_until='')

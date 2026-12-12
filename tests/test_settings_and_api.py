@@ -29,6 +29,7 @@ class DefaultCriteriaTests(TestCase):
         self.enterContext(patch('checker.memory_store.load_store', return_value={}))
         self.client = web.app.test_client()
         with self.client.session_transaction() as session:
+            session['session_version'] = 'test-version'
             session.update(login='teacher', account_id='teacher-test-id', csrf='test')
 
     def save(self, data):

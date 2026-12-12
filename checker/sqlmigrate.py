@@ -19,13 +19,17 @@ _FP_COLS = ('entry_key', 'key_base', 'version', 'filename', 'student',
             'normalized_text', 'text_hash', 'image_data', 'pages_count', 'job_id',
             'added_at', 'owner')
 _EVENT_COLS = ('ts', 'login', 'ok', 'ip', 'ua', 'reason')
-_COLUMNS = {'users': db.USER_COLS, 'teams': db.TEAM_COLS, 'jobs': _JOB_COLS,
+# Restoring a backup must never reactivate a previously revoked cookie.
+_COLUMNS = {'users': tuple(c for c in db.USER_COLS if c != 'session_version'),
+            'teams': db.TEAM_COLS, 'jobs': _JOB_COLS,
             'fingerprints': _FP_COLS, 'login_events': _EVENT_COLS,
             'settings': ('key', 'value')}
 _ORDER = tuple(_COLUMNS)
 
 
-def transaction():
+def transaction(*, snapshot=False):
+    if snapshot:
+        return db.transaction(snapshot=True) if db.DB_ENABLED else jsonstore.lock
     return (db.transaction() if db.DB_ENABLED
             else jsonstore.transaction(accounts.USERS_PATH.parent))
 
@@ -91,8 +95,7 @@ def _export_rows(table):
 
 def write_dump(out):
     """Write an ordinary SQL file, keeping the same snapshot from start to end."""
-    snapshot = db.transaction(snapshot=True) if db.DB_ENABLED else jsonstore.lock
-    with snapshot:
+    with transaction(snapshot=True):
         out.write('-- АЛЁНА – дамп базы данных\n')
         out.write(f'-- Сформирован: {datetime.now():%d.%m.%Y %H:%M}\n')
         out.write('-- Готовые HTML-отчёты (reports/) переносятся отдельно.\nBEGIN;\n')
@@ -322,6 +325,9 @@ def _validate(table, rec):
                  ('done', 'error', 'processing', 'cancelled'), 'jobs.status')
         for field in ('owner', 'owner_fio', 'step', 'created_at', 'error'):
             _require(job.get(field) is None or isinstance(job[field], str), f'jobs.{field}')
+        if 'report_sha256' in job:
+            _require(isinstance(job['report_sha256'], str) and
+                     re.fullmatch('[0-9a-f]{64}', job['report_sha256']), 'jobs.report_sha256')
         mode = job.get('mode', 'full')
         _require(mode in ('full', 'gost_only'), 'jobs.mode')
         for field in ('progress', 'total', 'done_files'):
@@ -417,11 +423,14 @@ def _validate(table, rec):
 
 class _Staged:
     """Validated rows on a private temporary SQLite database, replayable by table."""
-    def __init__(self, spool):
+    def __init__(self, spool, meta):
         self.spool = spool
         spool.execute('CREATE TABLE rows_data (tbl TEXT, ident TEXT, data TEXT, UNIQUE(tbl,ident))')
         self.counts = dict.fromkeys(TABLES, 0)
         self.referenced_logins = set()
+        # Only the fingerprint-only JSON adapter supplies these fields.
+        self.owner_ids = meta.get('owner_ids')
+        self.confirmed_owners = meta.get('confirmed_owners', set())
 
     def add(self, table, rec):
         data = _validate(table, rec)
@@ -463,7 +472,7 @@ def staged_rows(source, replace=False):
     with tempfile.TemporaryDirectory(prefix='alena_import_', dir=tmp_root) as temp:
         spool = sqlite3.connect(Path(temp) / 'rows.sqlite')
         try:
-            stage = _Staged(spool)
+            stage = _Staged(spool, meta)
             for table, rec in records:
                 stage.add(table, rec)
             _require(not meta.get('skipped'), 'в дампе есть неизвестные инструкции')
@@ -521,6 +530,20 @@ def _apply(stage, replace, keep_login):
     if keep_login:
         _require(keep_login in current and current[keep_login]['role'] == 'admin',
                  'учётная запись импортирующего администратора')
+    if stage.owner_ids is not None:
+        # A login is local to one installation. Older JSON exports have no
+        # identity information, so the operator must confirm their owners too.
+        unverified = sorted(
+            login for login in stage.referenced_logins
+            if login in current and current[login]['state'] != 'deleted'
+            and login not in stage.confirmed_owners
+            and not (stage.owner_ids.get(login)
+                     and stage.owner_ids[login] == current[login].get('account_id'))
+        )
+        if unverified:
+            raise ValueError('Не удалось подтвердить владельцев по идентификаторам. '
+                             'Проверьте и укажите логины в поле подтверждения для JSON: '
+                             + ', '.join(unverified))
     if stage.complete and not replace:
         live = {login for login, user in current.items() if user.get('state') != 'deleted'}
         conflicts = (stage.referenced_logins - incoming) & live
@@ -583,25 +606,15 @@ def _apply(stage, replace, keep_login):
     for team in stage.rows('teams'):
         teams.save_team(team)
     for job in stage.rows('jobs'):
-        job_store.save(job['job_id'], job['data'])
+        jid = job['job_id']
+        if not job_store.create(jid, job['data']):
+            if job_store.get(jid) != job['data']:
+                raise ValueError(f'Конфликт номера проверки {jid}. '
+                                 'В базе уже есть другая проверка с этим номером.')
+            stats['jobs'] -= 1
 
-    store = {}
-    for entry in stage.rows('fingerprints'):
-        key = entry.pop('entry_key')
-        for field in ('filename', 'job_id', 'added_at', 'owner'):
-            entry[field] = entry.get(field) or ''
-        entry['pages_count'] = entry.get('pages_count') or 0
-        entry['student'] = entry.get('student') or {}
-        entry['normalized_text'] = entry.get('normalized_text') or ''
-        entry['text_hash'] = entry.get('text_hash') or text_fingerprint(entry['normalized_text'])
-        entry['image_data'] = entry.get('image_data') or []
-        store[key] = entry
-        if db.DB_ENABLED and len(store) >= 100:
-            memory_store.save_store(store)
-            store.clear()
-    if store:
-        memory_store.save_store(store)
-    if stage.counts['fingerprints']:
+    stats['fingerprints'] = _restore_fingerprints(stage, replace)
+    if stats['fingerprints']:
         memory_store.migrate_anonymous_versions()
     events = []
     for event in stage.rows('login_events'):
@@ -622,3 +635,39 @@ def _apply(stage, replace, keep_login):
         else:
             accounts.save_settings(rec['value'])
     return stats
+
+
+def _restore_fingerprints(stage, replace):
+    """Run inside the restore transaction and its writer lock on both backends."""
+    store = {}
+    added = 0
+
+    def save_batch():
+        if not replace:
+            existing = (db.fp_load_all(keys=store) if db.DB_ENABLED
+                        else memory_store.load_store())
+            for key in store.keys() & existing.keys():
+                if store[key] != existing[key]:
+                    raise ValueError(f'Конфликт отпечатка {key}. '
+                                     'Под этим ключом уже хранится другая работа.')
+                del store[key]
+        if store:
+            memory_store.save_store(store)
+        return len(store)
+
+    for entry in stage.rows('fingerprints'):
+        key = entry.pop('entry_key')
+        for field in ('filename', 'job_id', 'added_at', 'owner'):
+            entry[field] = entry.get(field) or ''
+        entry['pages_count'] = entry.get('pages_count') or 0
+        entry['student'] = entry.get('student') or {}
+        entry['normalized_text'] = entry.get('normalized_text') or ''
+        entry['text_hash'] = entry.get('text_hash') or text_fingerprint(entry['normalized_text'])
+        entry['image_data'] = entry.get('image_data') or []
+        store[key] = entry
+        if db.DB_ENABLED and len(store) >= 100:
+            added += save_batch()
+            store.clear()
+    if store:
+        added += save_batch()
+    return added

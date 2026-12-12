@@ -21,6 +21,7 @@ class UploadIntegrityTests(unittest.TestCase):
     def post(self, url, data=None):
         client = web.app.test_client()
         with client.session_transaction() as session:
+            session['session_version'] = 'test-version'
             session.update(login='teacher', account_id='teacher-test-id', csrf='test-csrf')
         return client.post(url, data=data, headers={'X-CSRF-Token': 'test-csrf'})
 

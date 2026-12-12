@@ -396,7 +396,7 @@ def extract_report(pdf_path: str, filename: str = '', error: str = '') -> dict:
     except Exception as e:
         # ФИО определяем и по нечитаемой работе: в ведомости она стоит строкой
         # «Иванов Иван – ошибка чтения», а не безымянным файлом.
-        result['error'] = str(e)
+        result['error'] = str(e) or 'Не удалось прочитать PDF'
         result['student'] = _identify_student(result['text_by_page'],
                                               result['filename'])
         return result

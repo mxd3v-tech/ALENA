@@ -38,6 +38,7 @@ class CheckModeTests(unittest.TestCase):
         self.enterContext(patch.object(web.accounts, 'user_by_api_key', return_value=user))
         self.client = web.app.test_client()
         with self.client.session_transaction() as session:
+            session['session_version'] = 'test-version'
             session.update(login='teacher', account_id=user['account_id'], csrf='test')
         self.headers = {'X-CSRF-Token': 'test'}
 
@@ -51,6 +52,73 @@ class CheckModeTests(unittest.TestCase):
         job = self.client.get('/status/' + job_id).get_json()
         self.assertEqual(job['status'], 'done', job.get('error'))
         return job
+
+    def test_unreadable_pdf_is_never_scored_in_either_mode(self):
+        for mode in ('full', 'gost_only'):
+            with self.subTest(mode=mode), patch.object(web, 'check_gost') as check:
+                res = self.client.post('/api/v1/jobs', headers=self.headers, data={
+                    'files': (io.BytesIO(b''), 'bad.pdf'), 'mode': mode, 'gost': 'F1,F4,F6'})
+                jid = res.json['job_id']
+                job = self.finished(jid)
+                check.assert_not_called()
+                self.assertIn('Не удалось прочитать: 1', job['step'])
+                summary = job['summary']
+                self.assertEqual(summary['clean'], 0)
+                self.assertTrue(summary['students'][0]['error'])
+                for result in (summary, summary['students'][0]):
+                    for field in ('gost', 'grade', 'plag'):
+                        self.assertIsNone(result[field])
+                with self.client.get('/api/v1/jobs/' + jid + '/report') as report:
+                    table = report.get_data(as_text=True).split('<table class="summary-table">')[1]
+                row = table.split('</tbody>')[0]
+                self.assertIn('Ошибка чтения', row)
+                self.assertNotIn('3/3', row)
+                self.assertNotIn('100%', row)
+                if web.WEASYPRINT_OK:
+                    with self.client.get('/api/v1/jobs/' + jid + '/export') as export:
+                        self.assertEqual(export.status_code, 200)
+                        with pymupdf.open(stream=export.data, filetype='pdf') as pdf:
+                            text = ' '.join(page.get_text() for page in pdf)
+                    self.assertIn('Ошибка чтения', text)
+                    self.assertNotIn('100%', text)
+        self.assertEqual(memory_store.load_store(), {})
+
+    def test_only_readable_text_contributes_to_the_grade(self):
+        for mode in ('full', 'gost_only'):
+            with self.subTest(mode=mode):
+                res = self.client.post('/api/v1/jobs', headers=self.headers, data={
+                    'mode': mode, 'gost': 'F6,F7,F8', 'use_memory': '0',
+                    'files': [(io.BytesIO(b'broken'), 'bad.pdf'),
+                              (io.BytesIO(submission('')), 'scan.pdf'),
+                              (io.BytesIO(submission('sample ' * 60)), 'valid.pdf')]})
+                job = self.finished(res.json['job_id'])
+                summary = job['summary']
+                students = {s['filename']: s for s in summary['students']}
+                self.assertEqual(job['total'], 3)
+                self.assertTrue(students['bad.pdf']['error'])
+                self.assertTrue(students['scan.pdf']['no_text'])
+                for name in ('bad.pdf', 'scan.pdf'):
+                    self.assertIsNone(students[name]['gost'])
+                    self.assertIsNone(students[name]['grade'])
+                valid = students['valid.pdf']
+                self.assertIsNotNone(valid['gost'])
+                self.assertEqual(summary['grade'], valid['grade']['pct'])
+                self.assertEqual(summary['gost'], valid['gost'])
+                self.assertEqual(summary['clean'], int(not valid['fails']))
+                self.assertEqual(summary['no_text'], 1)
+                self.assertEqual({e['filename'] for e in memory_store.load_store().values()},
+                                 {'valid.pdf', 'scan.pdf'})
+
+    def test_replaced_html_is_rejected_by_both_report_routes(self):
+        res = self.client.post('/api/v1/jobs', headers=self.headers, data={
+            'files': (io.BytesIO(submission('sample ' * 60)), 'valid.pdf')})
+        jid = res.json['job_id']
+        self.finished(jid)
+        (web.REPORTS_DIR / f'{jid}.html').write_text('другая проверка')
+        for suffix in ('report', 'export'):
+            response = self.client.get(f'/api/v1/jobs/{jid}/{suffix}')
+            self.assertEqual(response.status_code, 409)
+            self.assertNotIn('другая проверка', response.get_data(as_text=True))
 
     def test_gost_only_archives_text_and_images_for_a_later_full_check(self):
         pdf = submission(' '.join(f'word{i}' for i in range(80)))

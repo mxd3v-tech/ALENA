@@ -57,15 +57,24 @@
         <form method="post" action="{{ url_for('migration_import') }}"
               enctype="multipart/form-data" class="stack"
               data-confirm="Загрузить дамп в базу?"
-              data-confirm-sub="Записи из файла перезапишут совпадающие по ключу. Отменить нельзя – сделайте выгрузку текущей базы перед загрузкой."
+              data-confirm-sub="Сделайте резервную копию. При объединении конфликтующие проверки или отпечатки остановят импорт. Полная замена удалит текущие данные."
               data-confirm-ok="Загрузить" data-confirm-danger="yes">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <div class="field">
             <label for="dump-file">SQL-дамп или JSON базы отпечатков</label>
             <input type="file" id="dump-file" name="dump" accept=".sql,.json" required>
-            <span class="hint">JSON со страницы «База отчётов» обновляет отпечатки по ключу.
-              Сначала перенесите или создайте учётные записи их владельцев.
-              Отпечатки с отсутствующим логином останутся в архиве.</span>
+            <span class="hint">При объединении одинаковые проверки и отпечатки пропускаются.
+              Если одному ключу соответствуют разные данные, импорт отменяется целиком.
+              SQL может обновить учётные записи, группы и настройки.</span>
+          </div>
+          <div class="field">
+            <label for="migration-owners">Подтверждение владельцев для JSON</label>
+            <input id="migration-owners" name="confirm_owners" type="text"
+                   autocomplete="off" spellcheck="false" placeholder="Логины через запятую">
+            <span class="hint">Обычно поле оставляют пустым. Для старого JSON и при разных
+              идентификаторах приложение перечислит логины, которые нужно сверить.
+              Введите их только после проверки, что на обеих установках они принадлежат
+              одним и тем же людям. Отсутствующие в базе логины резервируются за архивом.</span>
           </div>
           <label class="check">
             <input type="checkbox" name="replace"
@@ -73,7 +82,7 @@
             <span><b>Полная замена</b><br>
               <span class="hint">Восстановить всё хранилище из полного SQL-дампа.
                 Учётная запись текущего администратора сохранится со своими реквизитами.
-                HTML-файлы исключённых проверок будут удалены.
+                HTML-файлы исключённых и изменённых проверок будут удалены.
                 Требуется отдельное право глобального удаления.</span></span>
           </label>
           {% if can(user, 'delete_all') %}

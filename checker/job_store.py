@@ -238,10 +238,10 @@ def clear(owner=None) -> list:
         for job_id in ids:
             try:
                 path = _job_path(job_id)
-                jsonstore.unlink(path, missing_ok=True)
-                _owner_cache.pop(str(path), None)
             except ValueError:
-                pass
+                continue  # Non-file legacy key, removed from jobs.json below.
+            jsonstore.unlink(path, missing_ok=True)
+            _owner_cache.pop(str(path), None)
         legacy = jsonstore.read_json(STORE_PATH, {})
         if isinstance(legacy, dict):
             for job_id in ids:

@@ -35,6 +35,7 @@ SCHEMA = [
     )
     """,
     "CREATE INDEX IF NOT EXISTS fingerprints_key_base_idx ON fingerprints (key_base)",
+    "CREATE INDEX IF NOT EXISTS fingerprints_job_id_idx ON fingerprints (job_id)",
     "ALTER TABLE fingerprints ADD COLUMN IF NOT EXISTS text_hash TEXT",
     # Fingerprints and jobs belong to the teacher who ran the check: every
     # teacher has an isolated base and an isolated history.
@@ -69,6 +70,7 @@ SCHEMA = [
     # отсчёт для них идёт от даты создания.
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS pw_changed_at TEXT",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS account_id TEXT",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version TEXT",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS seen_release TEXT",
     """
     CREATE TABLE IF NOT EXISTS login_events (
@@ -159,7 +161,13 @@ def transaction(snapshot=False):
 
 # Fingerprints
 
-def fp_load_all(owners=None) -> dict:
+def fp_references_job(job_id: str) -> bool:
+    with _conn() as conn:
+        return conn.execute('SELECT 1 FROM fingerprints WHERE job_id = %s LIMIT 1',
+                            (job_id,)).fetchone() is not None
+
+
+def fp_load_all(owners=None, *, keys=None) -> dict:
     """All fingerprints, or only those belonging to the given owners.
 
     `owners` – список логинов: у преподавателя в группе видимая база это его
@@ -169,12 +177,17 @@ def fp_load_all(owners=None) -> dict:
     sql = ("SELECT entry_key, key_base, version, filename, student, "
            "normalized_text, text_hash, image_data, pages_count, job_id, added_at, owner "
            "FROM fingerprints")
-    params: tuple = ()
+    filters, params = [], []
     if owners is not None:
         if not owners:
             return store
-        sql += " WHERE owner = ANY(%s)"
-        params = (list(owners),)
+        filters.append("owner = ANY(%s)")
+        params.append(list(owners))
+    if keys is not None:
+        filters.append("entry_key = ANY(%s)")
+        params.append(list(keys))
+    if filters:
+        sql += " WHERE " + " AND ".join(filters)
     with _conn() as conn, conn.cursor() as cur:
         cur.execute(sql, params)
         for (entry_key, key_base, version, filename, student, normalized_text,
@@ -368,7 +381,8 @@ def jobs_delete(job_id: str) -> bool:
 
 USER_COLS = ('login', 'fio', 'email', 'role', 'state', 'password_hash',
               'perms', 'api_key', 'must_change', 'created_at', 'pw_changed_at',
-              'last_login', 'fail_count', 'locked_until', 'account_id', 'seen_release')
+              'last_login', 'fail_count', 'locked_until', 'account_id', 'seen_release',
+              'session_version')
 
 
 def users_load_all() -> dict:

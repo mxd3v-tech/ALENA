@@ -84,6 +84,13 @@ def as_score(pct, scale: int = DEFAULT_SCALE):
     return round(pct * scale / 100, 1)
 
 
+def applicable_results(report: dict, no_text: bool) -> list:
+    """Keep the saved summary and both report formats on the same scoring rule."""
+    if report.get('error') or no_text:
+        return []
+    return report.get('gost_results') or []
+
+
 def grade(gost_results: list, weights: dict = None,
           scale: int = DEFAULT_SCALE) -> dict:
     """Рекомендуемая оценка за оформление одной работы.

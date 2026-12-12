@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import re
 import subprocess
@@ -10,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from checker import accounts, db, job_store, jsonstore, memory_store, sqlmigrate, teams
+from tests.test_regressions import web
 
 
 class MigrationIntegrityTests(unittest.TestCase):
@@ -17,6 +19,9 @@ class MigrationIntegrityTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        self.reports = self.root / 'reports'
+        self.reports.mkdir()
+        self.enterContext(patch.multiple(web, REPORTS_DIR=self.reports, jobs={}))
         for module, attr, new in [
             (db, 'DB_ENABLED', False),
             (accounts, 'USERS_PATH', self.root / 'users.json'),
@@ -35,6 +40,101 @@ class MigrationIntegrityTests(unittest.TestCase):
         job_store.save('abc123', {'owner': 'admin', 'status': 'done'})
         accounts.record_event('admin', True, '', '', 'вход')
         accounts.save_settings({'retention_days': 90})
+
+    def admin_client(self):
+        admin = accounts.get_user('admin')
+        client = web.app.test_client()
+        with client.session_transaction() as session:
+            session.update(login='admin', account_id=admin['account_id'],
+                           session_version=admin['session_version'], csrf='test')
+        return client
+
+    def import_json(self, client, payload, confirm=''):
+        response = client.post('/admin/migration/import', data={
+            'dump': (io.BytesIO(json.dumps(payload).encode()), 'base.json'),
+            'csrf_token': 'test', 'confirm_owners': confirm})
+        self.assertEqual(response.status_code, 302)
+        with client.session_transaction() as session:
+            return session['_flashes'][-1][1]
+
+    def test_json_export_is_repeatable_and_conflicts_rollback_the_entire_batch(self):
+        client = self.admin_client()
+        memory_store.add_reports([{'filename': 'first.pdf', 'student': {'name': 'Петров'},
+                                   'full_text': 'first'}], 'abc123', 'admin')
+        before = memory_store.load_store()
+        with client.get('/base/export?format=json') as response:
+            payload = response.json
+        self.assertEqual(payload['owner_ids'], {'admin': accounts.get_user('admin')['account_id']})
+        self.assertIn('отпечатков: 0', self.import_json(client, payload))
+        key, entry = next(iter(payload['entries'].items()))
+        newer = dict(entry, version=2)
+        payload['entries'] = {entry['key_base'] + '|v2': newer,
+                              key: dict(entry, filename='different.pdf')}
+        payload['count'] = 2
+        self.assertIn('Конфликт отпечатка', self.import_json(client, payload, 'admin'))
+        self.assertEqual(memory_store.load_store(), before)
+
+    def test_json_requires_explicit_owner_mapping_for_other_installations_and_old_files(self):
+        client = self.admin_client()
+        base, entry = memory_store._entry_for({'filename': 'other.pdf'}, 'abc123', 'admin')
+        payload = {'count': 1, 'entries': {base + '|v1': dict(entry, version=1)},
+                   'confirmed_owners': ['admin']}  # The file cannot confirm itself.
+        for ids in ({}, {'owner_ids': {'admin': 'e' * 32}}):
+            with self.subTest(ids=ids):
+                result = self.import_json(client, dict(payload, **ids), 'another')
+                self.assertIn('подтвердить владельцев', result)
+                self.assertEqual(memory_store.load_store(), {})
+        self.assertIn('отпечатков: 1', self.import_json(client, payload, 'admin'))
+        self.assertEqual(memory_store.load_store()[base + '|v1']['filename'], 'other.pdf')
+
+    def test_json_duplicate_keys_cannot_silently_discard_an_entry(self):
+        raw = b'{"count": 1, "entries": {"same": {}, "same": {}}}'
+        with self.assertRaisesRegex(ValueError, 'Повторяющийся ключ'):
+            web._fingerprint_rows(io.BytesIO(raw))
+
+    def test_conflicting_job_never_overwrites_a_check_in_merge_mode(self):
+        report = self.reports / 'abc123.html'
+        report.write_text('original')
+        before = job_store.load_all()
+        with web.app.test_request_context():
+            web.g.user = accounts.get_user('admin')
+            for owner in ('admin', 'other'):
+                data = {'owner': owner, 'status': 'done', 'total': 1234}
+                rows = {'jobs': [{'job_id': 'fedcba', 'data': data},
+                                 {'job_id': 'abc123', 'data': data}]}
+                with self.subTest(owner=owner), self.assertRaisesRegex(ValueError, 'abc123'):
+                    web._restore_database(rows, False, [])
+                self.assertEqual(job_store.load_all(), before)
+                self.assertEqual(report.read_text(), 'original')
+            duplicate = {'jobs': [{'job_id': 'abc123', 'data': before['abc123']}]}
+            self.assertEqual(web._restore_database(duplicate, False, [])['jobs'], 0)
+            self.assertEqual(report.read_text(), 'original')
+
+    def test_full_replace_keeps_only_the_html_of_unchanged_checks(self):
+        report = self.reports / 'abc123.html'
+        report.write_text('original')
+        rows = sqlmigrate.parse(sqlmigrate.dump())
+        with web.app.test_request_context():
+            web.g.user = accounts.get_user('admin')
+            web._restore_database(rows, True, [])
+            self.assertEqual(report.read_text(), 'original')
+            rows['jobs'][0]['data']['total'] = 42
+            web._restore_database(rows, True, [])
+            self.assertEqual(job_store.get('abc123')['total'], 42)
+            self.assertFalse(report.exists())
+
+    def test_restart_after_committed_replacement_cannot_reattach_previous_html(self):
+        report = self.reports / 'abc123.html'
+        report.write_text('previous')
+        directory = self.reports / '.alena-restore-test'
+        directory.mkdir()
+        previous = web._report_owners()
+        job_store.save('abc123', {'owner': 'admin', 'status': 'done', 'total': 42})
+        web._stage_removed_reports(directory, previous, web._report_owners(), True)
+        self.assertFalse(report.exists())
+        web._finish_report_cleanup(directory)
+        self.assertFalse(report.exists())
+        self.assertFalse(directory.exists())
 
     def test_empty_truncated_and_missing_rows_cannot_replace_a_database(self):
         backup = sqlmigrate.dump()

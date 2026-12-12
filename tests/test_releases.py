@@ -26,6 +26,7 @@ class ReleaseTests(TestCase):
         def visit(login):
             client = web.app.test_client()
             with client.session_transaction() as session:
+                session['session_version'] = 'test-version'
                 session.update(login=login, account_id=login + '-test-id', csrf='test')
             return client
 
@@ -42,6 +43,7 @@ class ReleaseTests(TestCase):
     def test_admin_checks_latest_release(self):
         client = web.app.test_client()
         with client.session_transaction() as session:
+            session['session_version'] = 'test-version'
             session.update(login='teacher', account_id='teacher-test-id', csrf='test')
         url = '/admin/settings/check-update'
         headers = {'X-CSRF-Token': 'test'}

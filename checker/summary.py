@@ -12,17 +12,11 @@ from . import grading
 MAX_MATCHES = 500   # сколько совпадений хранится в дайджесте, см. build()
 
 
-def _gost_pct(report: dict) -> int | None:
-    results = report.get('gost_results', []) or []
+def _gost_pct(results: list) -> int | None:
     if not results:
         return None
     passed = sum(1 for c in results if c.get('passed'))
     return round(passed / len(results) * 100)
-
-
-def _failed_codes(report: dict) -> list:
-    return [c['code'] for c in (report.get('gost_results', []) or [])
-            if not c.get('passed')]
 
 
 def _display_name(report: dict) -> str:
@@ -86,22 +80,22 @@ def build(reports: list, historical: list, text_plag: dict, img_plag: dict,
         path = r.get('path')
         row = {p: v for p, v in (matrix.get(path, {}) or {}).items() if p != path}
         worst = max(row.values()) if row else 0.0
-        results = r.get('gost_results', []) or []
         # Работу без извлекаемого текста не с чем сравнивать: доля заимствования
         # у неё не «0 %», а «неизвестна», иначе скан выглядел бы чистым.
         unreadable = path in no_text
+        results = grading.applicable_results(r, unreadable)
         students.append({
             'work_id': work_ids[path],
             'filename': r.get('filename', ''),
             'fio':     _display_name(r),
             'group':   _group_of(r),
-            'gost':    _gost_pct(r),
+            'gost':    _gost_pct(results),
             'plag':    (grading.similarity_percent(worst, threshold)
                         if compare and not unreadable else None),
             'plag_flagged': (bool(row) and not unreadable and worst >= threshold
                              if compare else None),
             'no_text': unreadable,
-            'fails':   _failed_codes(r),
+            'fails':   [c['code'] for c in results if not c.get('passed')],
             'flaws':   grading.flaws(results),
             'grade':   (None if unreadable
                         else grading.grade(results, weights, scale)),
@@ -199,7 +193,7 @@ def build(reports: list, historical: list, text_plag: dict, img_plag: dict,
         'groups':      groups,
         'group':       groups[0] if groups else '–',
         'gost':        round(sum(s['gost'] for s in scored) / len(scored)) if scored else None,
-        'plag':        max(plags, default=0) if compare else None,
+        'plag':        max(plags, default=None) if compare else None,
         'plag_flagged': any(s['plag_flagged'] for s in students) if compare else None,
         'no_text':     sum(1 for s in students if s.get('no_text')),
         'threshold':   grading.as_percent(threshold) if compare else None,

@@ -513,7 +513,8 @@
         else if (j.status === 'cancelled') { tone = 'idle'; right = chip('idle', 'Прервана'); }
         else if (j.status === 'error') { tone = 'crit'; right = chip('crit', 'Ошибка'); }
         else if (j.mode === 'gost_only') { tone = gostTone(s.gost); right = chip(tone, 'ГОСТ ' + gostScore(s.gost)); }
-        else { tone = plagTone(s.plag || 0, thr, s.plag_flagged); right = chip(tone, 'Заимств. ' + (s.plag || 0) + '%'); }
+        else if (s.plag == null) { tone = 'idle'; right = chip(tone, 'Нет оценки текста'); }
+        else { tone = plagTone(s.plag, thr, s.plag_flagged); right = chip(tone, 'Заимств. ' + s.plag + '%'); }
 
         return `<li role="option" aria-selected="${j.id === selected}">
           <button class="job" data-job="${esc(j.id)}" style="--tone:${toneVar(tone)}" aria-selected="${j.id === selected}">
@@ -641,7 +642,7 @@
         wireDelete(); return;
       }
 
-      const gt = gostTone(s.gost), pt = plagTone(s.plag || 0, thr, s.plag_flagged);
+      const gt = gostTone(s.gost), pt = s.plag == null ? 'idle' : plagTone(s.plag, thr, s.plag_flagged);
       const mark = s.grade == null ? null : s.grade;
       const mt = mark == null ? 'idle' : gostTone(mark);
       const markMeter = mark == null ? '' : `
@@ -666,10 +667,10 @@
           ${markMeter}
           ${compare ? `<div>
             <div class="meter-top"><span class="meter-label">Максимальное заимствование</span>
-              <span class="meter-val" style="color:${toneVar(pt)}">${s.plag || 0}%</span></div>
+              <span class="meter-val" style="color:${toneVar(pt)}">${s.plag == null ? '–' : s.plag + '%'}</span></div>
             <div class="track"><div class="fill" style="width:${s.plag || 0}%;--tone:${toneVar(pt)}"></div></div>
             <div class="meter-note">Порог ${thr}%
-              ${chip(pt, pt === 'crit' ? 'Порог достигнут' : pt === 'warn' ? 'Близко к порогу'
+              ${chip(pt, s.plag == null ? 'Текст не проверен' : pt === 'crit' ? 'Порог достигнут' : pt === 'warn' ? 'Близко к порогу'
                 : thr === 0 ? 'Нет сравнимых пар' : 'Ниже порога')}</div>
           </div>` : ''}
         </div>`;
@@ -732,10 +733,11 @@
             </table></div>
           </div></div>
         </div>`).join('')
-        : '<div class="empty">Совпадений выше порога не найдено.</div>';
+        : s.plag == null ? '<div class="empty">Недостаточно текста для сравнения.</div>'
+          : '<div class="empty">Совпадений выше порога не найдено.</div>';
 
       const fails = (s.fail_counts || []);
-      const withIssues = (s.students || []).filter(st => st.error || st.fails.length).length;
+      const withIssues = (s.students || []).filter(st => st.error || st.no_text || st.fails.length).length;
       pane.innerHTML = head + meters + `
         <div class="fold">
           <button class="fold-head" type="button" id="students-fold" aria-expanded="${foldOpen}">

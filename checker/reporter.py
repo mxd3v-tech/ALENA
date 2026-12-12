@@ -788,7 +788,7 @@ def _render_card(report: dict, text_plagiarism: dict, image_plagiarism: dict,
                  anchors: dict, no_text: bool,
                  weights: dict = None, scale: int = grading.DEFAULT_SCALE) -> str:
     path = report['path']
-    gost_results = report.get('gost_results', [])
+    gost_results = grading.applicable_results(report, no_text)
     passed, total = _gost_score(gost_results)
     score_pct = int(passed / total * 100) if total else 0
 
@@ -967,13 +967,7 @@ def generate_html_report(reports: list, historical: list,
         for p in (pair['report1'], pair['report2'])
         if p in new_paths
     })
-    # Работа без единого критерия «полностью соответствует ГОСТ» не считается:
-    # all([]) истинно, и при снятых до последнего критериях отчёт объявлял
-    # соответствующими все работы, хотя не проверил ни одной.
-    gost_full = sum(
-        1 for r in reports
-        if r.get('gost_results') and all(c['passed'] for c in r['gost_results'])
-    )
+    readable = [r for r in reports if not r.get('error')]
 
     # Count new reports that matched something in the historical base
     cross_session = set()
@@ -993,7 +987,7 @@ def generate_html_report(reports: list, historical: list,
     matrix_section = ''
     img_summary = ''
     if compare:
-        matrix_html = _render_matrix(reports, historical_relevant, text_plagiarism, threshold)
+        matrix_html = _render_matrix(readable, historical_relevant, text_plagiarism, threshold)
         matrix_section = f'<div class="section"><h2>Матрица схожести текстов</h2>{matrix_html}</div>'
         img_summary = _render_image_summary(image_plagiarism, report_by_path)
 
@@ -1051,11 +1045,24 @@ def generate_html_report(reports: list, historical: list,
         return cells, text_flagged or bool(img_count)
 
     summary_rows = []
+    gost_full = scored = 0
     for r in reports:
         path = r['path']
+        anchor = _anchor(r, anchors)
+        student = f'<td><a href="#{anchor}">{_esc(_display_name(r))}</a></td>'
+        if r.get('error'):
+            summary_rows.append(
+                f'<tr class="tr-red">{student}'
+                f'<td colspan="{3 if compare else 1}"><span class="badge badge-red">'
+                'Ошибка чтения</span></td><td>–</td></tr>')
+            continue
         row_no_text = path in no_text_paths
         cells, flagged = comparison_cells(path, row_no_text) if compare else ('', False)
-        p, t = _gost_score(r.get('gost_results', []))
+        results = grading.applicable_results(r, row_no_text)
+        p, t = _gost_score(results)
+        if t:
+            scored += 1
+            gost_full += int(p == t)
         if not t:
             gost_badge = '<span class="badge badge-blue">не проверялся</span>'
         elif p == t:
@@ -1063,8 +1070,7 @@ def generate_html_report(reports: list, historical: list,
         else:
             gost_badge = (f'<span class="badge '
                           f'{"badge-amber" if p >= t * 0.7 else "badge-red"}">{p}/{t}</span>')
-        mark = (None if row_no_text
-                else grading.grade(r.get('gost_results', []), weights, scale))
+        mark = None if row_no_text else grading.grade(results, weights, scale)
         if mark is None:
             mark_badge = ('<span class="badge badge-blue" '
                           'title="оценка не выводится: текст не извлечён">–</span>')
@@ -1080,11 +1086,10 @@ def generate_html_report(reports: list, historical: list,
                 f'<span class="badge {"badge-amber" if mark_pct >= 60 else "badge-red"}">'
                 f'{mark_text}</span>'
             )
-        anchor = _anchor(r, anchors)
-        row_class = 'tr-red' if flagged else 'tr-amber' if t and p < t * 0.7 else 'tr-green'
+        row_class = 'tr-red' if flagged else 'tr-amber' if row_no_text or p < t * 0.7 else 'tr-green'
         summary_rows.append(
             f'<tr class="{row_class}">'
-            f'<td><a href="#{anchor}">{_esc(_display_name(r))}</a></td>'
+            f'{student}'
             f'{cells}'
             f'<td>{gost_badge}</td>'
             f'<td>{mark_badge}</td>'
@@ -1673,13 +1678,13 @@ a:focus-visible { border-radius: 2px; }
 
 <div class="stats">
   <div class="stat-card c-blue">
-    <div class="stat-num">{n}</div>
-    <div class="stat-lbl">Отчётов проверено</div>
+    <div class="stat-num">{len(readable)}/{n}</div>
+    <div class="stat-lbl">Отчётов прочитано</div>
   </div>
   {comparison_stats}
-  <div class="stat-card {'c-green' if gost_full == n else 'c-amber'}">
-    <div class="stat-num">{gost_full}/{n}</div>
-    <div class="stat-lbl">Полностью соответствуют ГОСТ</div>
+  <div class="stat-card {'c-green' if scored and gost_full == scored else 'c-amber'}">
+    <div class="stat-num">{f'{gost_full}/{scored}' if scored else '–'}</div>
+    <div class="stat-lbl">Без замечаний среди проверенных по ГОСТ</div>
   </div>{cross_card}
 </div>
 

@@ -29,6 +29,93 @@ class JobLifecycleTests(TestCase):
     def launch(self):
         return web._launch(str(self.upload), 0.6, _user(), use_memory=False)
 
+    def completed(self, jid='abcde', owner='teacher'):
+        data = {'owner': owner, 'status': 'done'}
+        job_store.save(jid, data)
+        web.jobs[jid] = data
+        path = self.reports / f'{jid}.html'
+        path.write_text(jid)
+        memory_store.add_reports([{'filename': jid + '.pdf'}], jid, owner)
+        return path
+
+    def test_bulk_clear_rolls_back_history_reports_live_jobs_and_fingerprints(self):
+        first = self.completed()
+        second = self.completed('fedcb', 'colleague')
+        original = job_store.load_all()
+        fingerprints = memory_store.load_store()
+        clear_store = memory_store.clear_store
+
+        def fail_after_clear(owner):
+            clear_store(owner)
+            self.assertFalse(first.exists())
+            self.assertIsNone(job_store.get('abcde'))
+            raise OSError('disk full')
+
+        for owner in ('teacher', None):
+            with (self.subTest(owner=owner), web.app.test_request_context(),
+                  patch.object(memory_store, 'clear_store', side_effect=fail_after_clear),
+                  self.assertRaises(OSError)):
+                web._clear_jobs(owner, 'own' if owner else 'all')
+            self.assertEqual(job_store.load_all(), original)
+            self.assertEqual(web.jobs, original)
+            self.assertEqual(memory_store.load_store(), fingerprints)
+            self.assertEqual(first.read_text(), 'abcde')
+            self.assertEqual(second.read_text(), 'fedcb')
+            self.assertFalse(list(self.reports.glob('.alena-restore-*')))
+
+        with web.app.test_request_context():
+            self.assertEqual(web._clear_jobs('teacher', 'own').json['cleared'], 1)
+        self.assertFalse(first.exists())
+        self.assertTrue(second.exists())
+        self.assertEqual(set(web.jobs), {'fedcb'})
+        self.assertEqual(set(job_store.load_all()), {'fedcb'})
+        self.assertFalse(memory_store.load_store('teacher'))
+        self.assertTrue(memory_store.load_store('colleague'))
+
+    def test_single_delete_rolls_back_on_failure_and_preserves_fingerprints_on_success(self):
+        report = self.completed()
+        fingerprints = memory_store.load_store()
+        delete = job_store.delete
+
+        def fail_after_delete(jid):
+            self.assertTrue(web.jobs_lock.locked())
+            self.assertTrue(delete(jid))
+            raise OSError('disk full')
+
+        with web.app.test_request_context():
+            web.g.user = _user()
+            with patch.object(job_store, 'delete', side_effect=fail_after_delete), self.assertRaises(OSError):
+                web._delete_job('abcde')
+            self.assertEqual(job_store.get('abcde'), web.jobs['abcde'])
+            self.assertEqual(report.read_text(), 'abcde')
+            self.assertTrue(web._delete_job('abcde').json['ok'])
+        self.assertIsNone(job_store.get('abcde'))
+        self.assertNotIn('abcde', web.jobs)
+        self.assertFalse(report.exists())
+        self.assertEqual(memory_store.load_store(), fingerprints)
+
+    def test_failed_second_report_move_restores_the_first_file(self):
+        first = self.completed()
+        second = self.completed('fedcb')
+        original = Path.replace
+        moved = []
+
+        def replace(path, dest):
+            if path.parent == self.reports and path.suffix == '.html':
+                if moved:
+                    raise OSError('permission denied')
+                moved.append(path)
+            return original(path, dest)
+
+        with (web.app.test_request_context(), patch.object(Path, 'replace', replace),
+              self.assertRaisesRegex(OSError, 'permission denied')):
+            web._clear_jobs('teacher', 'own')
+        self.assertEqual(len(moved), 1)
+        self.assertEqual(job_store.load_all(), web.jobs)
+        self.assertEqual(first.read_text(), 'abcde')
+        self.assertEqual(second.read_text(), 'fedcb')
+        self.assertEqual(len(memory_store.load_store()), 2)
+
     def test_initial_write_failure_releases_upload_and_live_state(self):
         with (patch.object(job_store.jsonstore, 'write_json',
                            side_effect=OSError(errno.ENOSPC, 'disk full')),
@@ -64,6 +151,15 @@ class JobLifecycleTests(TestCase):
         self.assertEqual(report.read_text(), 'earlier report')
         self.assertEqual(job_store.get(fresh)['owner'], 'teacher')
         self.assertEqual(list(web.jobs), [fresh])
+
+    def test_retained_fingerprint_keeps_an_old_id_reserved(self):
+        memory_store.add_reports([{'filename': 'past.pdf'}], 'abcde', 'teacher')
+        with (patch.object(web.uuid, 'uuid4', side_effect=[
+                SimpleNamespace(hex='abcde'), SimpleNamespace(hex='fedcb')]),
+              patch.object(threading.Thread, 'start')):
+            self.assertEqual(self.launch(), ('fedcb', None, 200))
+        self.assertIsNone(job_store.get('abcde'))
+        self.assertTrue(memory_store.references_job('abcde'))
 
     def test_error_is_evicted_and_readable_from_storage(self):
         with patch.object(threading.Thread, 'start'):

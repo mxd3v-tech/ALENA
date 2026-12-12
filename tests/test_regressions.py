@@ -40,6 +40,7 @@ def _user(login='teacher', role='teacher', **overrides):
     return {
         'login': login,
         'account_id': login + '-test-id',
+        'session_version': 'test-version',
         'fio': login.title(),
         'role': role,
         'state': 'active',
@@ -57,6 +58,7 @@ class ClearAuthorizationTests(unittest.TestCase):
         with self.client.session_transaction() as session:
             session['login'] = 'teacher'
             session['account_id'] = 'teacher-test-id'
+            session['session_version'] = 'test-version'
             session['csrf'] = 'test-csrf'
         self.headers = {'X-CSRF-Token': 'test-csrf'}
 
@@ -860,6 +862,7 @@ class ChecksCountTests(unittest.TestCase):
         with client.session_transaction() as session:
             session['login'] = 'teacher'
             session['account_id'] = 'teacher-test-id'
+            session['session_version'] = 'test-version'
 
         with (patch.object(web.accounts, 'get_user', return_value=_user()),
               patch.object(web.job_store, 'count', return_value=7) as count,
@@ -880,6 +883,7 @@ class ChecksCountTests(unittest.TestCase):
         with client.session_transaction() as session:
             session['login'] = 'teacher'
             session['account_id'] = 'teacher-test-id'
+            session['session_version'] = 'test-version'
 
         with (patch.object(web.accounts, 'get_user', return_value=_user()),
               patch.object(web.job_store, 'count', return_value=0),

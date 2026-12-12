@@ -25,10 +25,38 @@ from checker import db, jsonstore
 
 STORE_PATH = Path(__file__).parent.parent / 'memory' / 'store.json'
 _lock = jsonstore.lock
+_job_index = (None, frozenset())
 
 
 def _read_all() -> dict:
     return jsonstore.read_json(STORE_PATH, {})
+
+
+def _store_stamp():
+    stat = STORE_PATH.stat()
+    return STORE_PATH, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def _write_all(store):
+    global _job_index
+    jsonstore.write_json(STORE_PATH, store)
+    _job_index = _store_stamp(), frozenset(row.get('job_id') for row in store.values())
+
+
+def references_job(job_id: str) -> bool:
+    """A retained fingerprint still reserves its job number after history deletion."""
+    global _job_index
+    if db.DB_ENABLED:
+        return db.fp_references_job(job_id)
+    with _lock:
+        try:
+            stamp = _store_stamp()
+        except FileNotFoundError:
+            return False
+        # Also notice an import rollback that restored a previous file.
+        if stamp != _job_index[0]:
+            _job_index = stamp, frozenset(row.get('job_id') for row in _read_all().values())
+        return job_id in _job_index[1]
 
 
 def _owners(owner):
@@ -63,7 +91,7 @@ def save_store(store: dict) -> None:
     with _lock:
         full = _read_all()
         full.update(store)
-        jsonstore.write_json(STORE_PATH, full)
+        _write_all(full)
 
 
 def clear_store(owner=None) -> int:
@@ -79,7 +107,7 @@ def clear_store(owner=None) -> int:
         doomed = [k for k, v in store.items() if v.get('owner', '') == owner]
         for k in doomed:
             del store[k]
-        jsonstore.write_json(STORE_PATH, store)
+        _write_all(store)
     return len(doomed)
 
 
@@ -92,7 +120,7 @@ def delete_entry(entry_key: str) -> bool:
         if entry_key not in store:
             return False
         del store[entry_key]
-        jsonstore.write_json(STORE_PATH, store)
+        _write_all(store)
     return True
 
 
@@ -298,7 +326,7 @@ def add_reports(reports: list, job_id: str, owner: str = '') -> list:
             latest[key_base] = version
             store[f'{key_base}|v{version}'] = dict(entry, version=version)
             versions.append(version)
-        jsonstore.write_json(STORE_PATH, store)
+        _write_all(store)
     return versions
 
 

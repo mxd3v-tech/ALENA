@@ -6,7 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from checker import accounts, db, job_store, jsonstore, memory_store, teams
+from checker import accounts, db, job_store, jsonstore, memory_store, sqlmigrate, teams
+from tests.test_regressions import web
 
 
 class AccountIntegrityTests(unittest.TestCase):
@@ -24,6 +25,61 @@ class AccountIntegrityTests(unittest.TestCase):
 
     def create(self, login='teacher', **kwargs):
         return accounts.create_user(login, 'Преподаватель', 'Teacher2026', **kwargs)
+
+    def login(self, password='Teacher2026'):
+        client = web.app.test_client()
+        client.get('/login')
+        with client.session_transaction() as session:
+            csrf = session['csrf']
+        response = client.post('/login', data={'username': 'teacher', 'password': password,
+                                                'csrf_token': csrf})
+        self.assertEqual(response.status_code, 302)
+        return client
+
+    def change_password(self, client, current, new):
+        client.get('/password')
+        with client.session_transaction() as session:
+            csrf = session['csrf']
+        return client.post('/password', data={
+            'current': current, 'password': new, 'repeat': new, 'csrf_token': csrf})
+
+    def test_password_change_keeps_only_the_changing_browser_signed_in(self):
+        original = self.create(must_change=False)
+        first, second = self.login(), self.login()
+        self.assertEqual(self.change_password(first, 'incorrect', 'Changed2027').status_code, 200)
+        self.assertEqual(second.get('/api/v1/jobs').status_code, 200)
+        self.assertEqual(self.change_password(first, 'Teacher2026', 'Changed2027').status_code, 302)
+        self.assertEqual(first.get('/api/v1/jobs').status_code, 200)
+        self.assertEqual(second.get('/api/v1/jobs').status_code, 401)
+        self.assertEqual(second.get('/profile').status_code, 302)
+        updated = accounts.get_user('teacher')
+        self.assertEqual(original['account_id'], updated['account_id'])
+        self.assertNotEqual(original['session_version'], updated['session_version'])
+
+    def test_old_cookie_stays_revoked_after_forced_change_and_restore(self):
+        original = self.create(must_change=False)
+        old, dormant = self.login(), self.login()
+        backup = sqlmigrate.dump()
+        self.assertNotIn(original['session_version'], backup)
+        accounts.set_password('teacher', 'ResetPass2027', must_change=True)
+        self.assertEqual(old.get('/api/v1/jobs').status_code, 401)
+        fresh = self.login('ResetPass2027')
+        self.assertEqual(self.change_password(fresh, 'ResetPass2027', 'FinalPass2027').status_code, 302)
+        self.assertEqual(fresh.get('/api/v1/jobs').status_code, 200)
+        self.assertEqual(dormant.get('/api/v1/jobs').status_code, 401)
+        sqlmigrate.restore_file(backup, replace=True)
+        self.assertNotEqual(original['session_version'], accounts.get_user('teacher')['session_version'])
+        self.assertEqual(fresh.get('/api/v1/jobs').status_code, 401)
+
+    def test_old_cookie_without_version_and_dormant_blocked_session_require_login(self):
+        self.create(must_change=False)
+        old, dormant = self.login(), self.login()
+        with old.session_transaction() as session:
+            session.pop('session_version')
+        self.assertEqual(old.get('/api/v1/jobs').status_code, 401)
+        accounts.toggle_blocked('teacher')
+        accounts.toggle_blocked('teacher')
+        self.assertEqual(dormant.get('/api/v1/jobs').status_code, 401)
 
     def test_delete_retires_credentials_and_reserves_login(self):
         original = self.create()

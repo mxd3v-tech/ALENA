@@ -30,6 +30,10 @@ API* action.
 If both a session cookie and `X-API-Key` are present, the explicit API key wins;
 the request never falls back to the session when that key is invalid.
 
+A password change revokes other browser sessions and refreshes the current
+session and CSRF token. An administrator reset or account block revokes all
+browser sessions for that account. API keys have a separate lifecycle.
+
 On a missing, wrong or unauthorized key the API responds `401`:
 
 ```json
@@ -128,7 +132,8 @@ List the jobs visible to the caller, keyed by `job_id`:
   "a1b2c": {
     "status": "done",
     "progress": 100,
-    "step": "Готово! Проверено 12 отчётов, сохранено в базу: 12.",
+    "step": "Готово! Прочитано 12 из 12, сохранено в базу: 12. Недостаточно текста: 1.",
+    "mode": "full",
     "total": 12,
     "done_files": 12,
     "text_pairs": 3,
@@ -211,13 +216,17 @@ batch. Older summaries can omit these fields.
 when none were scored. `summary.clean` counts works that passed every checked
 criterion and had at least one criterion checked.
 
-`students[].no_text` is `true` when too little text could be extracted from the
-file to compare it with anything – a scan, or a PDF whose fonts carry no usable
-encoding. Such a work takes no part in the similarity matrix at all and its
-`plag` is `null`, not `0`: borrowing in it is *unknown*, not *absent*, and has
-to be checked by hand. Its `grade` is also `null`: a formatting mark is not
-reported for a document whose text could not be read. `summary.no_text` counts
-such works for the batch.
+For new checks, `students[].no_text` is `true` when the document opened but
+yielded fewer than 30 normalized words. Such works require manual grading.
+Their images are still eligible for comparison in full mode, and their
+fingerprints are saved. `summary.no_text` counts these works.
+
+Conversion or PDF read failures populate `students[].error` and produce no
+fingerprint. A completed batch can include failed files. In both cases
+`students[].gost`, `grade` and `plag` are `null`, and the work is excluded
+from the GOST and grade averages and from `clean`. When no work has a text
+similarity result, `summary.plag` is `null`.
+
 `matches` carries at most the 500 most prominent matches and `matches_total`
 says how many there were: a course of screenshot-heavy reports produces tens of
 thousands, and the digest is re-sent on every poll of the check list. The full
@@ -255,6 +264,9 @@ cancellation are serialized. If publication finishes first, the server returns
 
 ### GET `/jobs/<job_id>/report`
 The self-contained HTML report (`Content-Type: text/html`). `404` if missing.
+New completed jobs include `report_sha256`, the digest of the stored HTML.
+Both report endpoints return `409` if the file no longer matches that digest.
+Older jobs without this field remain readable.
 
 ### GET `/jobs/<job_id>/export`
 The report as PDF (`Content-Type: application/pdf`, attachment). `404` if the
@@ -283,7 +295,8 @@ returns `400` without deleting anything.
   to the current administrator's login.
 
 Either scope returns `409` without deleting anything while a targeted check is
-still processing. Stop it or wait for it to finish first.
+still processing. Stop it or wait for it to finish first. A storage failure
+rolls back the history, saved HTML and fingerprint changes together.
 
 ```bash
 curl -X DELETE -H "X-API-Key: $KEY" "$BASE/jobs?scope=own"

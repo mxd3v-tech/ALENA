@@ -41,6 +41,7 @@ import zipfile
 import tempfile
 import shutil
 import threading
+from contextlib import contextmanager, nullcontext
 from http.client import HTTPException as HTTPClientError
 from functools import wraps
 from pathlib import Path
@@ -319,12 +320,12 @@ def _purge_expired():
     """Drop checks older than the retention period set by the administrator."""
     try:
         days = int(accounts.get_settings().get('retention_days', 0))
-        for jid in job_store.expired(days):
-            job_store.delete(jid)
-            if JOB_ID_RE.fullmatch(jid):
-                (REPORTS_DIR / f'{jid}.html').unlink(missing_ok=True)
+        with jobs_lock:
+            ids = job_store.expired(days)
+            if ids:
+                _remove_jobs_locked(ids)
     except Exception:
-        pass
+        app.logger.exception('Не удалось удалить просроченные проверки')
 
 
 def _migrate_legacy_ownership():
@@ -402,6 +403,9 @@ def _startup():
     for directory in REPORTS_DIR.glob('.alena-restore-*'):
         if directory.is_dir() and not directory.is_symlink():
             _finish_report_cleanup(directory)
+    for directory in REPORTS_DIR.glob('.alena-discard-*'):
+        if directory.is_dir() and not directory.is_symlink():
+            shutil.rmtree(directory, ignore_errors=True)
     _migrate_settings()
     _migrate_legacy_ownership()
     migrate_anonymous_versions()
@@ -543,7 +547,9 @@ def _load_user():
     g.user = accounts.get_user(session.get('login', ''))
     if session.get('login') and (g.user is None or g.user['state'] == 'blocked'
                                  or not session.get('account_id')
-                                 or session['account_id'] != g.user.get('account_id')):
+                                 or session['account_id'] != g.user.get('account_id')
+                                 or not session.get('session_version')
+                                 or session['session_version'] != g.user.get('session_version')):
         session.clear()
         g.user = None
 
@@ -616,6 +622,14 @@ def _deny(message: str):
     abort(403, description=message)
 
 
+def _start_session(user, version):
+    session.clear()
+    session['login'] = user['login']
+    session['account_id'] = user['account_id']
+    session['session_version'] = version
+    session.permanent = True
+
+
 @app.route('/login', methods=['GET', 'POST'])
 def login():
     if g.user is not None:
@@ -629,10 +643,7 @@ def login():
             username, password, _client_ip(),
             request.headers.get('User-Agent', ''))
         if user is not None:
-            session.clear()
-            session['login'] = user['login']
-            session['account_id'] = user['account_id']
-            session.permanent = True
+            _start_session(user, user['session_version'])
             if user.get('must_change'):
                 return redirect(url_for('change_password'))
             return redirect(_safe_next(request.form.get('next', '')))
@@ -661,11 +672,13 @@ def change_password():
             error = accounts.password_problem(fresh)
         if not error:
             try:
-                changed = accounts.set_password(g.user['login'], fresh, current=current)
+                version = accounts.set_password(g.user['login'], fresh, current=current,
+                                                expected_version=session['session_version'])
             except ValueError as exc:
                 error = str(exc)
             else:
-                if changed:
+                if version:
+                    _start_session(g.user, version)
                     flash('Пароль изменён')
                     return redirect(url_for('index'))
                 error = 'Текущий пароль введён неверно'
@@ -797,11 +810,14 @@ def _login_confirmation_matches(user: dict, raw) -> bool:
                 and secrets.compare_digest(confirmed, expected))
 
 
-def _processing_job_ids_locked(owner=None) -> list:
+def _processing_job_ids_locked(owner=None, records=None) -> list:
     """Processing checks targeted by a bulk operation; jobs_lock is held."""
     processing = set()
-    for jid, data in job_store.load_all(owner).items():
+    if records is None:
+        records = job_store.load_all(owner)
+    for jid, data in records.items():
         current = _mark_if_stale(jid, data, _locked=True)
+        records[jid] = current
         if current.get('status') == 'processing':
             processing.add(jid)
     processing.update(
@@ -838,18 +854,18 @@ def _public_job(job: dict) -> dict:
     return data
 
 
-def _find_job(job_id: str):
+def _find_job(job_id: str, *, _locked=False):
     """Live in-memory state if the job is running, else the stored record."""
     # id проверки уходит в имя файла отчёта – принимаем только тот вид, в
     # котором сами его выдаём, чтобы «../» из адреса никуда не привёл.
     if not JOB_ID_RE.fullmatch(job_id or ''):
         return None
-    with jobs_lock:
+    with nullcontext() if _locked else jobs_lock:
         job = jobs.get(job_id)
         if job is not None:
             return _public_job(job)
     stored = job_store.get(job_id)
-    return None if stored is None else _public_job(_mark_if_stale(job_id, stored))
+    return None if stored is None else _public_job(_mark_if_stale(job_id, stored, _locked))
 
 
 def _all_jobs(user):
@@ -919,15 +935,21 @@ def base_export():
     from checker.memory_store import load_store, get_summary
 
     scope = _base_scope(g.user)
-    store = load_store(scope)
     stamp = datetime.now().strftime('%d.%m.%Y')
 
     if request.args.get('format') == 'json':
+        with sqlmigrate.transaction(snapshot=True):
+            store = load_store(scope)
+            users = accounts.load_users(include_deleted=True)
+            owner_ids = {login: users[login]['account_id']
+                         for login in {entry.get('owner') for entry in store.values()}
+                         if login and users.get(login, {}).get('account_id')}
         payload = json.dumps({
             'exported_at': datetime.now().strftime('%d.%m.%Y %H:%M'),
             'exported_by': g.user['login'],
             'scope':       'all' if scope is None else ', '.join(scope),
             'count':       len(store),
+            'owner_ids':   owner_ids,
             'entries':     store,
         }, ensure_ascii=False, indent=2)
         return send_file(
@@ -937,6 +959,7 @@ def base_export():
             download_name=f'alena-base-{stamp}.json',
         )
 
+    store = load_store(scope)
     fio_by_login = {lg: u.get('fio', lg) for lg, u in accounts.load_users().items()}
     buf = io.StringIO()
     # Semicolons and a BOM: what Excel with Russian locale opens without a
@@ -1116,26 +1139,49 @@ def migration_export():
         raise
 
 
-def _fingerprint_rows(stream):
+def _fingerprint_rows(stream, confirmed_owners=''):
     """Read the envelope written by /base/export?format=json."""
-    payload = json.load(stream)
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError('Повторяющийся ключ в файле JSON')
+        return fields
+
+    payload = json.load(stream, object_pairs_hook=unique_fields)
     if not isinstance(payload, dict) or not isinstance(payload.get('entries'), dict):
         raise ValueError('Ожидается JSON, выгруженный со страницы базы отпечатков')
     entries = payload['entries']
+    owner_ids = payload.get('owner_ids', {})
+    if not isinstance(owner_ids, dict) or not all(
+            isinstance(aid, str) and re.fullmatch('[0-9a-f]{32}', aid)
+            for aid in owner_ids.values()):
+        raise ValueError('Некорректные идентификаторы владельцев отпечатков')
     if type(payload.get('count')) is not int or payload['count'] != len(entries):
         raise ValueError('Количество отпечатков расходится с заголовком выгрузки')
     rows = []
     for key, entry in entries.items():
         if not key or not isinstance(entry, dict):
             raise ValueError('Некорректная запись в выгрузке отпечатков')
+        if not entry.get('owner'):
+            raise ValueError('В отпечатке не указан логин владельца')
         rows.append(dict(entry, entry_key=key))
-    return {'fingerprints': rows}
+    # Confirmation comes exclusively from the importing administrator.
+    return {'fingerprints': rows, 'owner_ids': owner_ids,
+            'confirmed_owners': set(confirmed_owners.replace(',', ' ').split())}
 
 
-def _report_owners():
+def _report_owners(records=None):
+    """Bind the HTML to this exact record, even on older jobs without a file hash."""
     users = accounts.load_users(include_deleted=True)
-    return {jid: [owner, users.get(owner, {}).get('account_id')]
-            for jid, owner in job_store.owners().items()}
+    if records is None:
+        records = job_store.load_all()
+    bindings = {}
+    for jid, data in records.items():
+        owner = data.get('owner', '')
+        digest = hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False,
+                                           separators=(',', ':')).encode()).hexdigest()
+        bindings[jid] = [owner, users.get(owner, {}).get('account_id'), digest]
+    return bindings
 
 
 def _stage_removed_reports(directory, previous, current, replace):
@@ -1149,11 +1195,22 @@ def _stage_removed_reports(directory, previous, current, replace):
         if ((replace and jid not in current) or
                 (jid in current and previous.get(jid) != current[jid])):
             removed[jid] = previous.get(jid)
+    _stage_reports(directory, removed)
+
+
+def _stage_reports(directory, removed):
     if removed:
         (directory / 'owners.json').write_text(json.dumps(removed), encoding='utf-8')
         for jid in removed:
             name = f'{jid}.html'
             (REPORTS_DIR / name).replace(directory / name)
+
+
+def _stage_deleted_reports(directory, records):
+    present = {jid: data for jid, data in records.items()
+               if JOB_ID_RE.fullmatch(jid) and (REPORTS_DIR / f'{jid}.html').is_file()}
+    if present:
+        _stage_reports(directory, _report_owners(present))
 
 
 def _finish_report_cleanup(directory, *, rollback=False):
@@ -1169,25 +1226,47 @@ def _finish_report_cleanup(directory, *, rollback=False):
             jid = report.stem
             if not JOB_ID_RE.fullmatch(jid):
                 raise ValueError('Неверное имя резервного файла отчёта')
-            if rollback or (jid in current and previous.get(jid) == current[jid]):
-                report.replace(REPORTS_DIR / report.name)
-    shutil.rmtree(directory)
+            old = previous.get(jid)
+            # Manifests written before record digests have only the two owner fields.
+            binding = current.get(jid)
+            matches = old and binding and (old == binding or old == binding[:2])
+            dest = REPORTS_DIR / report.name
+            if rollback or (matches and not dest.exists()):
+                report.replace(dest)
+    _discard_reports(directory)
 
 
-def _restore_database(rows, replace, active):
+def _discard_reports(directory):
+    # Rename before collection so interrupted cleanup cannot leave staged
+    # reports without a manifest in a directory considered for rollback.
+    garbage = directory.with_name(directory.name.replace('.alena-restore-', '.alena-discard-'))
+    try:
+        directory.replace(garbage)
+    except OSError:
+        app.logger.exception('Не удалось завершить очистку каталога отчётов')
+    else:
+        shutil.rmtree(garbage, ignore_errors=True)
+
+
+@contextmanager
+def _report_transaction():
+    """The caller holds jobs_lock through storage commit and live-cache updates."""
     directory = Path(tempfile.mkdtemp(prefix='.alena-restore-', dir=REPORTS_DIR))
     try:
         with sqlmigrate.transaction():
-            previous = _report_owners()
-            stats = sqlmigrate.restore(rows, replace=replace, protected_job_ids=active,
-                                       keep_login=g.user['login'])
-            _stage_removed_reports(directory, previous, _report_owners(), replace)
+            yield directory
     except BaseException:
         _finish_report_cleanup(directory, rollback=True)
         raise
-    # The files are already outside the served directory. If removal fails,
-    # startup will finish collecting them using the ownership manifest.
-    shutil.rmtree(directory, ignore_errors=True)
+    _discard_reports(directory)
+
+
+def _restore_database(rows, replace, active):
+    with _report_transaction() as directory:
+        previous = _report_owners()
+        stats = sqlmigrate.restore(rows, replace=replace, protected_job_ids=active,
+                                   keep_login=g.user['login'])
+        _stage_removed_reports(directory, previous, _report_owners(), replace)
     return stats
 
 
@@ -1219,9 +1298,12 @@ def migration_import():
 
     try:
         if ext == '.json':
-            rows = _fingerprint_rows(upload.stream)
-            stats = (sqlmigrate.restore(rows, keep_login=g.user['login'])
-                     if rows['fingerprints'] else dict.fromkeys(sqlmigrate.TABLES, 0))
+            rows = _fingerprint_rows(upload.stream, request.form.get('confirm_owners', ''))
+            if rows['fingerprints']:
+                with sqlmigrate.staged_rows(rows) as staged, jobs_lock:
+                    stats = sqlmigrate.restore(staged, keep_login=g.user['login'])
+            else:
+                stats = dict.fromkeys(sqlmigrate.TABLES, 0)
         else:
             with sqlmigrate.staged_rows(upload.stream, replace=replace) as rows, jobs_lock:
                 active = _processing_job_ids_locked()
@@ -1601,6 +1683,8 @@ def _launch(tmp_dir: str, threshold: float | None, owner, enabled_checks=None,
     фоновом потоке. Иначе на большой партии браузер минутами ждал ответа, не
     зная ни числа работ, ни того, что происходит.
     """
+    from checker.memory_store import references_job
+
     try:
         expected = _prepare_batch(tmp_dir)
     except _BatchLimitError as e:
@@ -1639,7 +1723,8 @@ def _launch(tmp_dir: str, threshold: float | None, owner, enabled_checks=None,
         with jobs_lock:
             for _ in range(8):
                 job_id = uuid.uuid4().hex[:5]
-                if job_id in jobs or (REPORTS_DIR / f'{job_id}.html').exists():
+                if (job_id in jobs or (REPORTS_DIR / f'{job_id}.html').exists()
+                        or references_job(job_id)):
                     continue
                 if job_store.create(job_id, job):
                     break
@@ -1674,53 +1759,57 @@ def _job_status(job_id: str):
     return jsonify(job)
 
 
-def _job_report(job_id: str):
-    job = _find_job(job_id)
-    if job is None:
-        abort(404)
-    if not _may_view(job, g.user):
-        return _deny('Эта проверка принадлежит другому преподавателю.')
-    if job.get('status', 'done') != 'done':
-        abort(404)
-    # Serve directly from disk, works across worker restarts and multi-tab use.
-    report_path = REPORTS_DIR / f'{job_id}.html'
-    if not report_path.exists():
-        abort(404)
-    supplement = archived_report_controls(report_path)
-    if not supplement:
-        response = send_file(report_path.resolve(), mimetype='text/html')
-    else:
-        # Archived controls may have a different hash. Keep their content visible
-        # when the browser declines to execute the older script.
-        def expanded_report():
-            with report_path.open('rb') as file:
-                yield from iter(lambda: file.read(64 * 1024), b'')
-            yield supplement
+def _job_report(job_id: str, *, pdf=False):
+    # Authorize and open the same revision. A concurrent restore can move the
+    # path after this point, but cannot change the open file descriptor.
+    with jobs_lock:
+        job = _find_job(job_id, _locked=True)
+        if job is None:
+            abort(404)
+        if not _may_view(job, g.user):
+            return _deny('Эта проверка принадлежит другому преподавателю.')
+        report_path = REPORTS_DIR / f'{job_id}.html'
+        if job.get('status', 'done') != 'done' or not report_path.is_file():
+            abort(404)
+        supplement = b'' if pdf else archived_report_controls(report_path)
+        file = report_path.open('rb')
+    try:
+        if expected := job.get('report_sha256'):
+            if hashlib.file_digest(file, 'sha256').hexdigest() != expected:
+                abort(409, description='HTML-отчёт не соответствует сохранённой проверке.')
+            file.seek(0)
+        if pdf:
+            with file:
+                if not WEASYPRINT_OK:
+                    return jsonify({'error': 'WeasyPrint не установлен на сервере'}), 501
+                html_content = file.read().decode('utf-8')
+            return _render_pdf(job_id, html_content)
+        if not supplement:
+            response = send_file(file, mimetype='text/html')
+        else:
+            def expanded_report():
+                with file:
+                    yield from iter(lambda: file.read(64 * 1024), b'')
+                yield supplement
 
-        response = app.response_class(expanded_report(), mimetype='text/html')
+            response = app.response_class(expanded_report(), mimetype='text/html')
+            response.call_on_close(file.close)
+    except BaseException:
+        file.close()
+        raise
     response.headers['Content-Security-Policy'] = REPORT_CSP
     return response
 
 
 def _job_export(job_id: str):
     """Convert the saved HTML report to PDF via WeasyPrint and return it."""
-    job = _find_job(job_id)
-    if job is None:
-        abort(404)
-    if not _may_view(job, g.user):
-        return _deny('Эта проверка принадлежит другому преподавателю.')
+    return _job_report(job_id, pdf=True)
 
-    report_path = REPORTS_DIR / f'{job_id}.html'
-    if job.get('status', 'done') != 'done' or not report_path.exists():
-        abort(404)
 
-    if not WEASYPRINT_OK:
-        return jsonify({'error': 'WeasyPrint не установлен на сервере'}), 501
-
-    html_content = report_path.read_text(encoding='utf-8')
+def _render_pdf(job_id, html_content):
     pdf_bytes = WeasyHTML(
         string=html_content,
-        base_url=str(report_path.parent.absolute()),
+        base_url=str(REPORTS_DIR.absolute()),
         url_fetcher=pdf_resource_fetcher(),
     ).write_pdf()
 
@@ -1739,20 +1828,20 @@ def _clear_jobs(owner, scope: str):
     # `_launch()` registers a job under the same lock, so a new check either
     # exists before this check and blocks clearing, or starts after it finishes.
     with jobs_lock:
-        processing = _processing_job_ids_locked(owner)
+        records = job_store.load_all(owner)
+        processing = _processing_job_ids_locked(owner, records)
         if processing:
             return jsonify({
                 'error': 'Нельзя очистить данные, пока выполняются проверки. '
                          'Дождитесь завершения или остановите их.',
                 'processing': len(processing),
             }), 409
-        ids = job_store.clear(owner)
+        with _report_transaction() as directory:
+            _stage_deleted_reports(directory, records)
+            ids = job_store.clear(owner)
+            cleared_store = clear_store(owner)
         for jid in ids:
             jobs.pop(jid, None)
-        for jid in ids:
-            if JOB_ID_RE.fullmatch(jid or ''):
-                (REPORTS_DIR / f'{jid}.html').unlink(missing_ok=True)
-        cleared_store = clear_store(owner)
     return jsonify({'ok': True, 'scope': scope, 'cleared': len(ids),
                     'cleared_store': cleared_store})
 
@@ -1811,22 +1900,32 @@ def _cancel_job(job_id: str):
     return jsonify({'ok': True})
 
 
+def _remove_jobs_locked(ids):
+    """Remove only history and HTML, preserving the independent fingerprint base."""
+    with _report_transaction() as directory:
+        records = {jid: job_store.get(jid) for jid in ids}
+        _stage_deleted_reports(directory, records)
+        for jid in ids:
+            if not job_store.delete(jid):
+                raise RuntimeError(f'Проверка {jid} не найдена при удалении')
+    for jid in ids:
+        jobs.pop(jid, None)
+
+
 def _delete_job(job_id: str):
     """Delete a single check from history: in-memory state, stored record and
     the saved HTML report. Fingerprints in the student base are kept – they are
     managed separately via /memory."""
-    job = _find_job(job_id)
-    if job is None:
-        abort(404)
-    if not _may_delete(job, g.user):
-        return _deny('Нет права удалять эту проверку.')
-    if job.get('status') == 'processing':
-        return jsonify({'error': 'Проверка ещё выполняется – дождитесь '
-                                 'завершения или ошибки.'}), 409
     with jobs_lock:
-        jobs.pop(job_id, None)
-    job_store.delete(job_id)
-    (REPORTS_DIR / f'{job_id}.html').unlink(missing_ok=True)
+        job = _find_job(job_id, _locked=True)
+        if job is None:
+            abort(404)
+        if not _may_delete(job, g.user):
+            return _deny('Нет права удалять эту проверку.')
+        if job.get('status') == 'processing':
+            return jsonify({'error': 'Проверка ещё выполняется – дождитесь '
+                                     'завершения или ошибки.'}), 409
+        _remove_jobs_locked([job_id])
     return jsonify({'ok': True})
 
 
@@ -2474,13 +2573,15 @@ def _publish_job(job_id, owner, html, reports, completed):
     from checker.memory_store import add_reports
 
     target = REPORTS_DIR / f'{job_id}.html'
-    out = tempfile.NamedTemporaryFile(dir=REPORTS_DIR, suffix='.tmp',
-                                      mode='w', encoding='utf-8', delete=False)
+    out = tempfile.NamedTemporaryFile(dir=REPORTS_DIR, suffix='.tmp', delete=False)
     staged = Path(out.name)
     published = False
     try:
         with out:
-            out.write(html)
+            content = html.encode('utf-8')
+            out.write(content)
+            completed['report_sha256'] = hashlib.sha256(content).hexdigest()
+            del content
         with jobs_lock:
             job = jobs[job_id]
             if job.get('_cancel'):
@@ -2570,21 +2671,23 @@ def _process_job(job_id: str, tmp_dir: str, threshold: float | None,
             reports.append(extract_report(path, origins.get(path, ''), reason))
         _update(job_id, progress=extract_end, step='Извлечение завершено', done_files=n)
 
-        # 3. GOST
+        # Keep failed files in the roster, but never score or compare them.
+        saveable = [r for r in reports if not r.get('error')]
+        no_text = {r['path'] for r in saveable
+                   if not has_comparable_text(normalize_text(r['full_text']))}
         for i, r in enumerate(reports):
             _tick(job_id, extract_end, gost_end, i, n,
                   f'Проверка ГОСТ 7.32-2017: {i+1} из {n}…')
-            r['gost_results'] = check_gost(r, enabled_checks)
+            r['gost_results'] = ([] if r.get('error') or r['path'] in no_text
+                                 else check_gost(r, enabled_checks))
 
         historical = [to_virtual_report(k, v) for k, v in store.items()]
         if compare:
             if use_memory:
                 _update(job_id, step=f'Сравниваем с базой: {len(historical)} записей')
-            text_plag, img_plag = _compare_reports(job_id, reports, historical, threshold)
+            text_plag, img_plag = _compare_reports(job_id, saveable, historical, threshold)
         else:
-            # The grade still requires readable text, even without a similarity search.
-            text_plag = {'no_text': [r['path'] for r in reports if not r.get('error')
-                                     and not has_comparable_text(normalize_text(r['full_text']))]}
+            text_plag = {'no_text': sorted(no_text)}
             img_plag = {}
 
         # Both modes publish the report and its fingerprints together.
@@ -2595,14 +2698,15 @@ def _process_job(job_id: str, tmp_dir: str, threshold: float | None,
             weights=weights, scale=scale
         )
         _update(job_id, progress=95, step='Сохранение отпечатков в базу…')
-        saveable = [r for r in reports if not r.get('error')]
-        not_read = (f' Не удалось прочитать: {len(failures)}.' if failures else '')
+        failed = n - len(saveable)
+        not_read = f' Не удалось прочитать: {failed}.' if failed else ''
+        manual = f' Недостаточно текста: {len(no_text)}.' if no_text else ''
         completed = dict(
             status='done', progress=100,
             summary=summary_mod.build(reports, historical, text_plag,
                                       img_plag, threshold, weights, scale),
-            step=f'Готово! Проверено {n} отчётов, '
-                 f'сохранено в базу: {len(saveable)}.{not_read}',
+            step=f'Готово! Прочитано {len(saveable)} из {n}, '
+                 f'сохранено в базу: {len(saveable)}.{not_read}{manual}',
         )
         _publish_job(job_id, owner, html, saveable, completed)
 
