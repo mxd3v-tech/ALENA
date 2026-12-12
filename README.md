@@ -34,7 +34,7 @@ ODT и DOC**. АЛЁНА собирает один автономный HTML-о�
 прочитанных работ для будущего поиска заимствований.
 
 Руководство описывает ветку `main`. Режим **Только ГОСТ** и номера новых
-проверок из пяти символов появились после [v1.0.0](https://github.com/mxd3v-tech/ALENA/releases/tag/v1.0.0).
+проверок из пяти символов появились в [v1.0.1](https://github.com/mxd3v-tech/ALENA/releases/tag/v1.0.1).
 
 ---
 
@@ -478,8 +478,8 @@ letter: **A**utomatic **L**ocator of **E**vasion, **N**egligence and
 </div>
 
 > The web interface and reports are in Russian. This guide describes `main`.
-> GOST-only mode and five-character job IDs were added after
-> [v1.0.0](https://github.com/mxd3v-tech/ALENA/releases/tag/v1.0.0).
+> GOST-only mode and five-character job IDs are available starting with
+> [v1.0.1](https://github.com/mxd3v-tech/ALENA/releases/tag/v1.0.1).
 
 ---
 
