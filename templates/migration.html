@@ -33,10 +33,11 @@
     <div class="section">
       <div class="section-head"><h2>Выгрузка</h2></div>
       <div class="section-body">
-        <p class="hint" style="margin:0 0 12px;">Один файл <span class="mono">.sql</span>:
-          схема таблиц, учётные записи, история проверок, база отпечатков, журнал входов
-          и системные настройки. Разворачивается и в PostgreSQL через
-          <span class="mono">psql</span>, и обратно сюда – кнопкой ниже.</p>
+        <p class="hint" style="margin:0 0 12px;">Файл <span class="mono">.sql</span> содержит
+          схему таблиц, учётные записи, группы преподавателей, историю проверок, отпечатки,
+          журнал входов и настройки. Для переноса между JSON и PostgreSQL используйте
+          форму «Восстановление данных». Прямое выполнение дампа через
+          <span class="mono">psql</span> заменит данные в таблицах приложения.</p>
         <a class="btn primary" href="{{ url_for('migration_export') }}">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v12M7.5 10.5L12 15l4.5-4.5"/><path d="M4 20h16"/></svg>
           Скачать дамп .sql

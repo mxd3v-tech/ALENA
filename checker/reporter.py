@@ -351,7 +351,7 @@ def _render_matrix(new_reports: list, historical_relevant: list,
                 # Пара не сравнивалась: из одной из работ текст не извлёкся.
                 # Ноль здесь означал бы «проверено, чисто» – это неправда.
                 cells.append('<td class="mc" style="background:var(--info-soft);'
-                             'color:var(--info);" title="текст не извлечён">–</td>')
+                             'color:var(--info);" title="недостаточно текста">–</td>')
             elif p2 not in matrix.get(p1, {}):
                 cells.append('<td class="mc cell-self" title="пара не сравнивалась">–</td>')
             else:
@@ -397,7 +397,7 @@ def _render_matrix(new_reports: list, historical_relevant: list,
 <p style="font-size:var(--text-13);color:var(--muted-soft);margin-top:var(--space-2);">
   <span style="display:inline-block;width:14px;height:14px;background:var(--danger);border-radius:var(--radius-sm);vertical-align:middle;"></span> ≥{threshold_pct}% – заимствование &nbsp;
   <span style="display:inline-block;width:14px;height:14px;background:var(--attention);border-radius:var(--radius-sm);vertical-align:middle;"></span> {grading.similarity_percent(threshold * 0.55, threshold)}–{threshold_pct}% – близко &nbsp;
-  {'<span style="display:inline-block;width:14px;height:14px;background:var(--info-soft);border:1px solid var(--info);border-radius:var(--radius-sm);vertical-align:middle;"></span> «–» – текст не извлечён, сравнение невозможно &nbsp;' if no_text else ''}
+  {'<span style="display:inline-block;width:14px;height:14px;background:var(--info-soft);border:1px solid var(--info);border-radius:var(--radius-sm);vertical-align:middle;"></span> «–» – недостаточно текста для сравнения &nbsp;' if no_text else ''}
   {hist_note}
 </p>'''
 
@@ -555,10 +555,9 @@ def _render_gost_table(gost_results: list) -> str:
 
 NO_TEXT_NOTE = (
     '<div class="plagiarism-alert" style="background:var(--info-soft);border-color:var(--info);">'
-    '<span class="badge badge-blue">ТЕКСТ НЕ ИЗВЛЕЧЁН</span> '
-    'Из файла удалось прочитать слишком мало текста – обычно это скан или '
-    'нестандартные шрифты. Сравнение с другими работами не проводилось: '
-    'проверьте заимствование вручную.</div>')
+    '<span class="badge badge-blue">НЕДОСТАТОЧНО ТЕКСТА</span> '
+    'Проверьте текст и оформление вручную. Извлечённые изображения '
+    'участвуют в сравнении.</div>')
 
 
 def _render_text_plag_for_report(path: str, text_plagiarism: dict, threshold: float,
@@ -807,7 +806,7 @@ def _render_card(report: dict, text_plagiarism: dict, image_plagiarism: dict,
         badge = '<span class="badge badge-red">Заимствование</span>'
         header_border = 'border-left:4px solid var(--danger);'
     elif no_text:
-        badge = '<span class="badge badge-blue">Текст не извлечён</span>'
+        badge = '<span class="badge badge-blue">Недостаточно текста</span>'
         header_border = 'border-left:4px solid var(--info);'
     elif total and passed < total * 0.7:
         badge = '<span class="badge badge-amber">Нарушения ГОСТ</span>'
@@ -833,7 +832,7 @@ def _render_card(report: dict, text_plagiarism: dict, image_plagiarism: dict,
     scan_warn = ''
     if report.get('is_scanned'):
         scan_warn = ('<div class="badge badge-amber" style="margin-bottom:var(--space-3);">'
-                     '⚠ Возможно, отсканированный PDF, текст не извлечён</div>')
+                     '⚠ На страницах мало текста. Возможно, это скан</div>')
 
     fname = report.get('filename', '') or Path(path).name
     fname_disp = _esc(fname)
@@ -1029,8 +1028,8 @@ def generate_html_report(reports: list, historical: list,
             and (pair['report1'] == path or pair['report2'] == path)
         )
         if row_no_text:
-            plag_badge = '<span class="badge badge-blue">текст не извлечён</span>'
-            other_name_html = 'сравнение не проводилось'
+            plag_badge = '<span class="badge badge-blue">недостаточно текста</span>'
+            other_name_html = 'текст не сравнивался'
         elif text_flagged:
             plag_badge = f'<span class="badge badge-red">{grading.similarity_percent(sim, threshold)}%</span>'
         else:
@@ -1073,7 +1072,7 @@ def generate_html_report(reports: list, historical: list,
         mark = None if row_no_text else grading.grade(results, weights, scale)
         if mark is None:
             mark_badge = ('<span class="badge badge-blue" '
-                          'title="оценка не выводится: текст не извлечён">–</span>')
+                          'title="Недостаточно текста для оценки оформления">–</span>')
         elif mark['pct'] is None:
             # Ни одного критерия – оценивать нечего; «0 %» читалось бы как двойка.
             mark_badge = '<span class="badge badge-blue">–</span>'

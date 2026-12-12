@@ -1,79 +1,68 @@
 # API Reference (`/api/v1`)
 
-A small REST layer for integrating **АЛЁНА** (Автоматический Ловец Ёрничества,
-Небрежности и Аутентичности) – the report checker – into other products.
-API errors return JSON. Successful requests return JSON except for HTML reports and PDF exports.
+This reference covers the `main` branch of **АЛЁНА**.
+Successful requests return JSON except for HTML reports and PDF exports.
+[Руководство по API на русском языке](https://github.com/mxd3v-tech/ALENA/wiki/API).
 
 ## Authentication
 
-Two interchangeable methods are accepted:
-
-- **API key (machine-to-machine):** send the header `X-API-Key: <key>`. Keys
-  belong to an account and are issued in **Пользователи** with the *Выдать ключ
-API* action.
-  The account must have the permission «Пользоваться API по ключу» (`use_api`);
-  without it the key is rejected. `AU_API_KEY` from the environment is assigned
-  to the first administrator when the instance bootstraps.
-- **Browser session:** a logged-in session cookie also authorizes the API, which
-  is what the built-in UI uses. Session-authorized calls that change state
-  (`POST`, `DELETE`) must also carry the CSRF token of that session in the
-  `X-CSRF-Token` header – the UI reads it from `<meta name="csrf-token">`.
-  Without it the call is refused:
+- **API key.** Send `X-API-Key: <key>`. In **Пользователи → Права и пароль**,
+  enable **Пользоваться API по ключу** (`use_api`) and select **Выдать ключ API**.
+  Copy the key immediately. Reissuing it invalidates the previous key.
+  `AU_API_KEY` is assigned to the first administrator only during bootstrap.
+- **Browser session.** Use a valid session cookie after completing any
+  required password change. This method does not require `use_api`. For
+  `POST` and `DELETE`, pass the session token from `<meta name="csrf-token">`
+  in the `X-CSRF-Token` header or the `csrf_token` form field. A missing or
+  invalid token returns HTTP `403` with the following body.
 
   ```json
   { "error": "Сессия устарела – обновите страницу и повторите действие." }
   ```
 
-  Calls authorized by `X-API-Key` are exempt: a browser never attaches that
-  header to a cross-site request, so there is nothing to forge.
-
-If both a session cookie and `X-API-Key` are present, the explicit API key wins;
-the request never falls back to the session when that key is invalid.
+A nonempty `X-API-Key` takes precedence over a session cookie and requires no
+CSRF token. An invalid key never falls back to the session. A blocked account
+cannot use either method.
 
 A password change revokes other browser sessions and refreshes the current
 session and CSRF token. An administrator reset or account block revokes all
 browser sessions for that account. API keys have a separate lifecycle.
 
-On a missing, wrong or unauthorized key the API responds `401`:
+A rejected key or a request without either credential returns HTTP `401`.
 
 ```json
 { "error": "Не авторизовано: передайте заголовок X-API-Key или войдите в сессию." }
 ```
 
-Errors use a consistent shape: `{"error": "<message>"}`, with `status` added for
-HTTP errors raised by the server (e.g. `404`).
+Use the HTTP status code to handle errors. The response includes `error` and
+may include a numeric `status` for errors such as a missing route or job.
 
 ### Roles and visibility
 
-Every call acts **on behalf of the account behind the key or session**, and the
-data is scoped to it:
+Every authenticated request acts on behalf of one account. The same visibility
+rules apply to both roles, `teacher` and `admin`.
 
-| Role | Sees |
-|------|------|
-| `teacher` | Only own checks. Fingerprint base: own entries, plus those of colleagues in the same teacher group. Borrowing is searched inside that base only. |
-| `admin` | Everything, when the account keeps the `see_all` permission. |
+| Operation | Default scope | Effect of `see_all` |
+|---|---|---|
+| List or read jobs, HTML and PDF | Own jobs | All jobs |
+| List fingerprint metadata via `GET /memory` | Own entries and colleagues in shared teacher groups | All entries |
+| Compare against stored work in a full check | Own entries and colleagues in shared teacher groups | No change |
 
-Teacher groups (managed by an admin in the web UI, `/admin/teams`) widen the
-fingerprint base only – never the job history. An account in no group behaves
-exactly as before: its base is its own.
-
-Reading another teacher's check requires `see_all`. Changing it is a separate
-decision: a teacher may never change another teacher's data, regardless of
-`see_all`; an administrator additionally needs `delete_all` to delete it.
-Otherwise the call answers `403`:
+Administrators manage teacher groups at `/admin/teams`. Group membership
+alone grants no access to colleagues' job history. Reviewing a job outside
+the caller's scope returns HTTP `403`.
 
 ```json
-{ "error": "Эта проверка принадлежит другому преподавателю.", "status": 403 }
+{ "error": "Эта проверка принадлежит другому преподавателю." }
 ```
 
-Actions also honour per-account permissions: `run_checks` for `POST /jobs`,
-`delete_own` for the caller's data, `delete_all` plus the `admin` role for other
-teachers' data, and `manage_base` for `DELETE /memory/<key>`.
-Reading a check the account already owns (`GET /jobs`, `/jobs/<id>`, its report
-and export) needs no extra permission beyond authentication – revoking
-`run_checks` stops new checks, it does not hide the account's own history.
-Stopping a check (`POST /jobs/<id>/cancel`) likewise needs only ownership: the
-account that started it may call it off without the right to delete it.
+- `run_checks` allows `POST /jobs`. Revoking it leaves read access intact.
+- Only a job's owner can cancel it. No deletion permission is required.
+- `delete_own` covers the caller's own jobs and bulk cleanup of their own data.
+- The `admin` role and `delete_all` together allow deletion of other teachers'
+  jobs and global cleanup. `see_all` does not grant deletion rights.
+- `manage_base` is required for individual fingerprint deletions. Deleting a
+  colleague's fingerprint also requires `admin` and `delete_all`.
 
 ## Base URL
 
@@ -84,36 +73,47 @@ http://<host>:5000/api/v1
 ## Endpoints
 
 ### GET `/health`
-Public liveness check. No auth. `db` reflects whether `DATABASE_URL` is set
-(Postgres) or the JSON fallback is in use.
+Public liveness check. `db` indicates that `DATABASE_URL` is nonempty.
+`weasyprint` indicates that WeasyPrint loaded at startup. This endpoint
+does not test a database query or a PDF conversion. The separate `/health`
+route outside the API returns only `{"ok": true}`.
 
 ```json
 { "ok": true, "weasyprint": true, "db": true }
 ```
 
 ### POST `/jobs`
-Start a check. `multipart/form-data`:
+Send `multipart/form-data`. Repeat the `files` field for multiple files.
 
-| Field | Type | Notes |
-|-------|------|-------|
-| `files` | file(s) | One or more `.pdf`, `.docx`, `.odt` or `.doc` files, or a `.zip` of them. Repeat the field for several files. DOCX, ODT and DOC are converted to PDF on the server before checking, so the criteria apply to every format identically; a file that cannot be converted is reported as a card with an error and the rest of the batch is checked as usual. The combined file size must fit `AU_MAX_UPLOAD_MB` (default 5120 MiB). The complete multipart request also has a 600 MiB limit. The web interface can upload larger batches in chunks within the configured batch limit. |
-| `mode` | string | `full` (default) runs the text and image comparisons and the selected GOST checks. `gost_only` runs the selected GOST checks. Both modes save reports and fingerprints for future comparisons. Unknown modes return HTTP 400. |
-| `threshold` | float | Text-similarity threshold for `full`, `0.0`–`1.0` (default `0.6`). Values outside the range are clamped. An unparsable value falls back to the default. |
-| `gost` | string | Optional comma-separated GOST check codes, e.g. `S1,S3,F7,F9`. Omit the field for all 22 criteria. An empty selection skips GOST in `full`. In `gost_only`, an explicit selection must include at least one recognised code or the server returns HTTP 400. Codes are `S1`–`S9` plus `S5A` (structure) and `F1`–`F12` (formatting). |
-| `use_memory` | string | Optional. `0`/`false` skips plagiarism comparison against the stored fingerprint base (only files within the batch are compared). New reports are still added to the base. Default `1`. |
-| `weights` | string | Optional per-criterion weight for the recommended grade, `0`-`100` each: `S1:100,F1:20,F2:100`. Codes not listed keep `100`. The weights of the criteria actually selected are normalised to sum to 100. Omit the field to use the weights set by the administrator. |
-| `scale` | int | Optional grade scale, `2`-`100`. Omitting it uses the grade scale saved by the administrator (initially `100`). A scale of `100` shows percentages. Other scales also show the grade in points. |
+| Field | Type | Behaviour |
+|---|---|---|
+| `files` | file(s) | Required. PDF, DOCX, ODT, DOC or ZIP. LibreOffice converts Office documents to PDF. Unsupported names and nested ZIP files are skipped. A document that fails to convert or open gets its own error in the completed job. |
+| `mode` | string | `full` (default) compares text and images and checks the selected criteria. `gost_only` skips both comparisons. Both modes save readable works to the archive. |
+| `threshold` | float | Text similarity in `full`, from `0` to `1`. Finite values are clamped to this range. Missing, invalid and nonfinite values use `0.6`. The response expresses this as a percentage, e.g. `60`. |
+| `gost` | string | Comma-separated codes, e.g. `S1,S5A,F7`. Codes are case-insensitive. Unknown codes are ignored. Omit for all 22 (`S1`–`S9`, `S5A`, `F1`–`F12`). An empty selection disables GOST in `full` and is invalid in `gost_only`. |
+| `use_memory` | string | Defaults to `1`. In `full`, use `0`, `false`, `no` or `off` to compare only within the batch. This still saves new fingerprints. Ignored in `gost_only`. |
+| `weights` | string | Example `S2:50,F1:100`. Valid values are rounded and clamped to 0–100. If at least one valid entry is supplied, unlisted codes get 100. Otherwise the administrator's weights apply. If all selected weights are zero, the criteria count equally. |
+| `scale` | integer | 2–100. Omit to use the administrator's scale (initially 100). A scale of 100 displays percentages only. Invalid or out-of-range values fall back to 100. |
 
-`201 Created`:
+The default threshold and criteria in **Настройки** prefill the web form.
+API clients that want those same values should send them explicitly.
+
+The entire multipart request must fit **600 MiB**, including form overhead.
+Accepted files must also fit `AU_MAX_UPLOAD_MB` (default 5120 MiB). The browser
+can send larger batches in chunks. Both paths allow up to **5000 documents**
+across loose files and all ZIP archives combined. Their total size after
+unpacking must fit twice `AU_MAX_UPLOAD_MB`.
+
+A successful submission returns `201 Created`.
 
 ```json
 {
-  "job_id": "a1b2c",
+  "job_id": "5e480",
   "status": "processing",
   "links": {
-    "self":   "/api/v1/jobs/a1b2c",
-    "report": "/api/v1/jobs/a1b2c/report",
-    "export": "/api/v1/jobs/a1b2c/export"
+    "self":   "/api/v1/jobs/5e480",
+    "report": "/api/v1/jobs/5e480/report",
+    "export": "/api/v1/jobs/5e480/export"
   }
 }
 ```
@@ -121,73 +121,86 @@ Start a check. `multipart/form-data`:
 New jobs use five lowercase hexadecimal characters for `job_id`. Use the full
 ID returned by the API for older jobs too, since their IDs can be longer.
 
-`400` when no files are supplied or no report is found inside the upload.
-`413` when the files exceed the configured batch limit or the multipart body exceeds the request limit.
+- `400` for an unknown mode, empty GOST-only selection, invalid ZIP directory,
+  missing files or no supported documents.
+- `403` if the account lacks `run_checks`.
+- `413` for an oversized request, too many documents, or exceeding either
+  batch size limit.
 
 ### GET `/jobs`
-List the jobs visible to the caller, keyed by `job_id`:
+List visible jobs keyed by `job_id`. This example uses a one-page test PDF
+with `gost=S2,F1`, `weights=S2:50,F1:100` and `scale=10`. Only `F1` passed.
 
 ```json
 {
-  "a1b2c": {
+  "5e480": {
     "status": "done",
     "progress": 100,
-    "step": "Готово! Прочитано 12 из 12, сохранено в базу: 12. Недостаточно текста: 1.",
+    "step": "Готово! Прочитано 1 из 1, сохранено в базу: 1.",
     "mode": "full",
-    "total": 12,
-    "done_files": 12,
-    "text_pairs": 3,
-    "img_pairs": 1,
-    "created_at": "28.06.2026 11:40",
-    "beat": 1782639600.42,
+    "total": 1,
+    "done_files": 1,
+    "text_pairs": 0,
+    "img_pairs": 0,
+    "created_at": "12.12.2026 14:54",
+    "beat": 1797105249.9649787,
     "owner": "sokolova",
     "owner_fio": "Соколова Елена Викторовна",
+    "report_sha256": "9b195f1a75f7ccf06c0eebdad9016501a1ca7222f3fbf6d17c45df8c538c7252",
     "threshold": 60,
     "summary": {
-      "group": "ПР-21-1",
-      "groups": ["ПР-21-1"],
-      "gost": 87,
-      "plag": 63,
-      "plag_flagged": true,
+      "group": "ПР-21-01",
+      "groups": ["ПР-21-01"],
+      "gost": 50,
+      "plag": 0,
+      "plag_flagged": false,
       "threshold": 60,
-      "clean": 8,
-      "grade": 74,
-      "grade_score": 7.4,
+      "clean": 0,
+      "grade": 67,
+      "grade_score": 6.7,
       "scale": 10,
       "weighted": true,
-      "no_text": 1,
+      "no_text": 0,
       "students": [
-        { "work_id": 1, "fio": "Петров П. П.", "group": "ПР-21-1", "gost": 61,
-          "plag": 63, "plag_flagged": true, "no_text": false, "fails": ["S2", "F3", "F7"],
+        {
+          "work_id": 1,
+          "filename": "Петров Иван Олегович_ПР-21-01.pdf",
+          "fio": "Петров Иван Олегович",
+          "group": "ПР-21-01",
+          "gost": 50,
+          "plag": 0,
+          "plag_flagged": false,
+          "no_text": false,
+          "fails": ["S2"],
           "flaws": [
-            { "code": "S2", "text": "Отсутствует лист задания на практику (курсовую работу)",
-              "details": "Лист задания не обнаружен" }
+            {
+              "code": "S2",
+              "text": "Отсутствует лист задания на практику (курсовую работу)",
+              "details": "Лист задания не обнаружен"
+            }
           ],
           "grade": {
-            "pct": 58, "score": 5.8, "scale": 10, "criteria": 21,
-            "lost": [{ "code": "F3", "name": "Основной текст 14 пт", "weight": 9.9 }]
+            "pct": 67, "score": 6.7, "scale": 10, "criteria": 2,
+            "lost": [{ "code": "S2", "name": "Задание на практику или курсовую", "weight": 33.3 }]
           },
-          "error": null }
+          "error": null
+        }
       ],
-      "matches": [
-        { "a_id": 1, "b_id": 13, "a": "Петров П. П.", "b": "Белов А. Р. · ПР-20-1", "pct": 63,
-          "kind": "текст", "where": "база, 18.06.2025" }
-      ],
-      "matches_total": 7,
-      "fail_counts": [["F7", 4], ["S2", 2]]
+      "matches": [],
+      "matches_total": 0,
+      "fail_counts": [["S2", 1]]
     },
     "error": null
   }
 }
 ```
 
-`status` is one of `processing`, `done`, `error` and `cancelled` – the last one
-means the check was stopped on request (see `POST /jobs/<id>/cancel`) and has no
-report and no summary. `summary` is `null` until the check finishes;
-`matches[].pct` is `null` for duplicate images, which are a yes/no match rather
-than a share of the text.
+The status starts at `processing`. Wait for `done` before downloading files.
+The terminal states `cancelled` and `error` have no report. `summary` is
+`null` until a result is published. A successful job may still contain
+individual file errors.
 
-The job's `mode` identifies the selected check. Historical jobs use `full`.
+Jobs stored before the introduction of `mode` default to `full`.
 In `gost_only`, the server skips comparisons within the batch and against the
 archive, including when `use_memory=1`. The job's `text_pairs`, `img_pairs`
 and `threshold` are `null`. The summary's `threshold`, `matches_total`,
@@ -197,24 +210,30 @@ the same criteria and weights in both modes.
 
 `summary.groups` lists all identified groups in the uploaded batch. The older
 `group` field contains the first group in sorted order, or `–` for an ungrouped
-batch. File IDs are local to one job. Each uploaded file has a `students[].work_id` and its
-original `filename`. The fields `a_id` and `b_id` identify the two files in a match. Archive versions also
-receive distinct IDs. For image matches, `pages` contains page numbers in file A
-and `b_pages` contains page numbers in file B. Older summaries can omit the IDs
-and the page numbers for file B. For older jobs the server reconstructs the group
-list from the available student records.
+batch. Each submission has a job-local `work_id` and a `filename`. Directory
+names are stripped, long names can be shortened and duplicates are renamed.
+Use `a_id` and `b_id` to identify a matching pair. Archive versions have
+distinct IDs. `b_new` is false for an archive match. Older summaries may
+omit IDs, flags and page numbers for file B.
 
-`students[].plag` shows the highest text similarity across the batch and the
-visible archive when archive comparison is enabled. Percentages can be
-fractional. Use `students[].plag_flagged` for the feedback decision. It is true
-when at least one eligible text comparison reached the configured threshold
-before rounding. `summary.plag_flagged` reports the same decision for the whole
-batch. Older summaries can omit these fields.
+**Text similarity.** `students[].plag` is the highest similarity within
+the batch and the comparison pool. In full mode a readable text with no
+eligible peer gets `0` and `plag_flagged=false`. A pair with the same
+identified name and group is skipped without removing either work from
+other comparisons. For unnamed submissions, only an exact repeat from the
+archive is skipped, based on the filename and normalized text digest
+(or image hashes with page numbers for a textless scan).
 
-`students[].gost` is `null` when no GOST criterion was checked for that work.
-`summary.gost` averages the scored works, including zero scores, and is `null`
-when none were scored. `summary.clean` counts works that passed every checked
-criterion and had at least one criterion checked.
+Use `students[].plag_flagged` for the threshold decision. It uses the
+unrounded similarity. `summary.plag` is the maximum reported percentage
+and `summary.plag_flagged` is true if any student was flagged.
+
+**Formatting.** `students[].gost` is the unweighted percentage of criteria
+passed. If no criterion was selected for a readable text, `gost` is `null`
+and `grade` is an object with `criteria: 0`, `pct: null`, `score: null`
+and an empty `lost` list. `summary.gost` averages scored works, including
+zeros. `summary.clean` counts those that passed every checked criterion
+and had at least one criterion checked.
 
 For new checks, `students[].no_text` is `true` when the document opened but
 yielded fewer than 30 normalized words. Such works require manual grading.
@@ -227,29 +246,29 @@ fingerprint. A completed batch can include failed files. In both cases
 from the GOST and grade averages and from `clean`. When no work has a text
 similarity result, `summary.plag` is `null`.
 
-`matches` carries at most the 500 most prominent matches and `matches_total`
-says how many there were: a course of screenshot-heavy reports produces tens of
-thousands, and the digest is re-sent on every poll of the check list. The full
-picture is in the HTML report, which likewise shows the closest image pairs
-rather than all of them.
+**Match counts.** `text_pairs` counts text pairs at or above the threshold.
+`img_pairs` counts matching page pairs, excluding borderline interface
+screenshots. In `summary.matches`, image matches are grouped by file pair with
+`pct: null` and distinct page lists `pages` and `b_pages` for files A and B.
+Text matches come first, sorted by decreasing percentage. `matches_total`
+counts these rows before the list is truncated to 500. The HTML report
+includes selected image pairs for manual review.
 
-`beat` is a Unix timestamp the running check refreshes every 15 seconds. A
-check still marked `processing` whose `beat` is over 90 seconds old is treated
-as lost – the process that ran it died – and is reported as an error on the
-next read. Clients need not act on it; poll `status` as before.
-
-`grade` is the recommended formatting mark in percent – the share of the
-normalised criterion weights that the work earned; `grade_score` restates it in
-points of `scale` and is `null` when the scale is percent. `weighted` is `true`
-when the weights were not all equal. `students[].flaws` is the flat list the
-teacher pastes to the student portal: one plain-language line per failed
-criterion, in GOST order, with the checker's own wording in `details`.
-Checks that ran before this feature existed have no `grade` or `flaws`.
+**Grades.** `students[].grade.pct` is the rounded share of passed criterion
+weights. `lost` lists failed criteria by decreasing normalized weight.
+`summary.grade` is the rounded mean of scored percentages, or `null` when
+there are none. `grade_score` converts that mean to the selected scale and
+is `null` for scale 100. `weighted` is true when any configured weight differs
+from 100, even if all selected criteria have equal weights.
+`students[].flaws` lists failed criteria in GOST order with plain-language
+feedback and `details`. Older summaries may omit `grade` and `flaws`.
 
 ### GET `/jobs/<job_id>`
-Poll one job. Same shape as a list entry. The record is read from the running
-check when there is one, otherwise from stored history – so a restart does not
-lose it. `404` when the id is unknown or malformed.
+The response is a single job object without the outer ID key. Unknown or
+malformed IDs return `404`. Stored history survives a restart. In-progress
+checks do not resume. The worker refreshes `beat` (Unix time) every 15 seconds.
+At startup or on reading a stored job, a `processing` record with no heartbeat
+for at least 90 seconds is marked `error`. Poll `status` for the final outcome.
 
 ### POST `/jobs/<job_id>/cancel`
 Request cancellation of a running check, including during HTML generation. A
@@ -270,14 +289,13 @@ Older jobs without this field remain readable.
 
 ### GET `/jobs/<job_id>/export`
 The report as PDF (`Content-Type: application/pdf`, attachment). `404` if the
-report is missing, `501` if WeasyPrint is not installed on the server.
+report is missing, `501` if WeasyPrint failed to load at startup.
 
 ### DELETE `/jobs/<job_id>`
-Delete a single job: its history entry (memory + DB) and the saved HTML report.
-Stored student fingerprints are kept – remove them via `DELETE /memory/<key>`.
-The owner needs `delete_own`; deleting another teacher's visible job requires
-both the `admin` role and `delete_all`. `409` while the job is still processing,
-`404` if nothing was found.
+Delete a single history entry and its saved HTML report. Stored fingerprints
+remain available. The owner needs `delete_own`. Deleting another teacher's
+job requires the `admin` role and `delete_all`. The server returns `409` while
+the job is still processing and `404` if nothing was found.
 
 ```json
 { "ok": true }
@@ -288,7 +306,7 @@ The `scope` query parameter is mandatory. Omitting it or using any other value
 returns `400` without deleting anything.
 
 - `scope=own` deletes only the caller's jobs, report files and fingerprints and
-  requires `delete_own`. `see_all` never widens this scope; colleagues' entries
+  requires `delete_own`. `see_all` never widens this scope. Colleagues' entries
   visible through a teacher group are not touched.
 - `scope=all` deletes all jobs, report files and fingerprints. It requires the
   `admin` role, the separate `delete_all` permission, and `confirm_login` equal
@@ -309,72 +327,75 @@ curl -X DELETE -H "X-API-Key: $KEY" \
 ```
 
 ### GET `/memory`
-List stored student fingerprints (no text or hashes, just metadata). A teacher
-sees their own base plus the bases of colleagues in the same teacher group;
-check the `owner` field to tell them apart:
+List visible fingerprint metadata, newest first. The response omits normalized
+text, image data and the separate text hash. Use the `owner` field to distinguish
+teachers.
 
 ```json
 [
   {
-    "key": "sokolova|иванов иван|пр-21-1|v1",
+    "key": "sokolova|петров иван олегович|пр-21-01|v1",
     "version": 1,
-    "filename": "Иванов_отчёт.pdf",
-    "student": { "name": "Иванов Иван", "group": "ПР-21-1" },
-    "pages_count": 14,
-    "image_count": 3,
-    "added_at": "20.06.2026 09:35",
-    "job_id": "a1b2c",
+    "filename": "Петров Иван Олегович_ПР-21-01.pdf",
+    "student": {
+      "name": "Петров Иван Олегович", "group": "ПР-21-01",
+      "org": "", "work_title": "", "year": ""
+    },
+    "pages_count": 1,
+    "image_count": 0,
+    "added_at": "12.12.2026 14:54",
+    "job_id": "5e480",
     "owner": "sokolova"
   }
 ]
 ```
 
-The key is `<owner>|<name>|<group>|v<N>` – the owner prefix is what keeps two
-teachers' bases apart when they have a namesake in the same group.
+Treat `key` as opaque. New named entries use `<owner>|<name>|<group>|v<N>`.
+New anonymous entries use `<owner>||anon:<digest>|v<N>`. Migrated records
+may keep a legacy key. Read the version from `version` directly.
 
 ### DELETE `/memory/<key>`
-Delete one fingerprint entry. Requires the `manage_base` permission. The `key`
-is the value from `GET /memory` and must be URL-encoded (it contains `|` and
-spaces). Another teacher's entry additionally requires the `admin` role and
-`delete_all`; otherwise the result is `403`. A missing key returns `404`.
-
-Being in the same group grants no delete rights: a colleague's entry is visible
-in `GET /memory`, but a teacher's `DELETE` on it still answers `403`.
-
-```
-DELETE /api/v1/memory/sokolova%7C%D0%B8%D0%B2%D0%B0%D0%BD%D0%BE%D0%B2%20%D0%B8%D0%B2%D0%B0%D0%BD%7C%D0%BF%D1%80-21-1%7Cv1
-```
+Use the exact `key` returned by `GET /memory`, URL-encoded as a path
+component (for example with `urllib.parse.quote(key, safe="")` in Python).
+Requires `manage_base`. Another teacher's entry additionally requires
+the `admin` role and `delete_all`. Missing permissions return `403` and
+an unknown key returns `404`.
 
 ```json
 { "ok": true }
 ```
 
-## Example: end-to-end with curl
+## Submit a ZIP and download the report
+
+Run this as a Bash script in the directory containing `reports.zip` with
+`curl` and Python 3 installed. The script stops on HTTP errors or an
+unsuccessful job. It saves HTML and requests PDF when WeasyPrint is available.
 
 ```bash
-KEY=your-api-key
+set -euo pipefail
 BASE=http://localhost:5000/api/v1
+read -rsp "API key: " KEY
+echo
+auth=(-H "X-API-Key: $KEY")
 
-# 1. Start a job
-job=$(curl -s -X POST "$BASE/jobs" \
-  -H "X-API-Key: $KEY" \
-  -F "files=@reports.zip" -F "threshold=0.6" | python3 -c "import sys,json;print(json.load(sys.stdin)['job_id'])")
+job=$(curl -fsS "${auth[@]}" "$BASE/jobs" -F 'files=@reports.zip' -F 'threshold=0.6' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["job_id"])')
+echo "Job $job"
 
-# 2. Poll until done
-while :; do
-  st=$(curl -s -H "X-API-Key: $KEY" "$BASE/jobs/$job")
-  echo "$st"
-  echo "$st" | grep -q '"status": *"done"' && break
-  echo "$st" | grep -qE '"status": *"(error|cancelled)"' && break
-  sleep 2
+while true; do
+  status=$(curl -fsS "${auth[@]}" "$BASE/jobs/$job" \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')
+  case "$status" in
+    done) break ;;
+    processing) sleep 2 ;;
+    *) echo "Job $job ended with $status" >&2; exit 1 ;;
+  esac
 done
 
-# 2a. Or stop it early
-# curl -s -X POST -H "X-API-Key: $KEY" "$BASE/jobs/$job/cancel"
-
-# 3. Fetch outputs
-curl -s -H "X-API-Key: $KEY" "$BASE/jobs/$job/report" -o report.html
-curl -s -H "X-API-Key: $KEY" "$BASE/jobs/$job/export" -o report.pdf
+curl -fsS "${auth[@]}" "$BASE/jobs/$job/report" -o "$job.html"
+if curl -fsS "$BASE/health" | python3 -c 'import json,sys; sys.exit(not json.load(sys.stdin)["weasyprint"])'; then
+  curl -fsS "${auth[@]}" "$BASE/jobs/$job/export" -o "$job.pdf"
+fi
 ```
 
 ## CORS

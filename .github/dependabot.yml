@@ -24,8 +24,7 @@ updates:
       actions:
         patterns: ['*']
 
-  # Базовый образ python:3.11-slim в Dockerfile: сюда приходят заплатки
-  # безопасности к самой системе, а не к нашим зависимостям.
+  # Обновления базового образа Python из Dockerfile.
   - package-ecosystem: docker
     directory: /
     schedule:

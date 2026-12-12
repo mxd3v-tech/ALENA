@@ -1,8 +1,9 @@
 """
 Persistent fingerprint store for cross-session plagiarism detection.
 
-Backed by PostgreSQL when DATABASE_URL is set, otherwise by a JSON file:
-  { "<owner>|<name>|<group>|v<N>": { ...entry... }, ... }
+Backed by PostgreSQL when DATABASE_URL is set, otherwise by a JSON file.
+New keys use <owner>|<name>|<group>|v<N> for identified students and
+<owner>||anon:<digest>|v<N> for anonymous works. Legacy keys are preserved.
 
 Ключ начинается с владельца: базы двух преподавателей не пересекаются даже при
 полном тёзке в одной группе (см. _work_key).

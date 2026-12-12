@@ -300,9 +300,9 @@
     if (st.no_text) {
       lines.push(thr == null
         ? 'Текст из файла не извлекается в достаточном объёме. Проверьте оформление и выставьте оценку вручную.'
-        : 'Текст из файла не извлекается – скорее всего это скан или '
-          + 'нестандартные шрифты. Заимствование автоматически не проверено, '
-          + 'рекомендуемая оценка за оформление не выводится; нужна ручная проверка');
+        : 'Текст из файла не извлекается в достаточном объёме. '
+          + 'Проверьте текст и оформление вручную. '
+          + 'Извлечённые изображения участвуют в сравнении.');
     }
     if (st.plag != null && thr != null && (st.plag_flagged ?? (st.plag >= thr))) {
       lines.push(`Совпадение с другой работой – ${st.plag}% (допустимый порог ${thr}%)`);
@@ -685,10 +685,9 @@
         const a = gostTone(st.gost);
         const g = st.no_text ? {} : (st.grade || {});
         const mt2 = g.pct == null ? 'idle' : gostTone(g.pct);
-        /* Работа без извлекаемого текста не сравнивалась ни с чем: «0 %»
-           читалось бы как «проверено, чисто». */
+        /* При нехватке текста «0 %» читалось бы как «проверено, чисто». */
         const plagCell = st.plag == null
-          ? `<td class="num" title="текст не извлечён – сравнение не проводилось">–</td>`
+          ? `<td class="num" title="Недостаточно текста для сравнения">–</td>`
           : `<td class="num" style="color:${toneVar(plagTone(st.plag, thr, st.plag_flagged))}">${st.plag}%</td>`;
         return `<tr>
           <td>${esc(st.fio)}${st.group ? `<br><span class="sub mono">${esc(st.group)}</span>` : ''}</td>
@@ -697,7 +696,7 @@
             ${g.score != null ? `<br><span class="sub mono">${g.score} из ${g.scale}</span>` : ''}</td>
           ${compare ? plagCell : ''}
           <td>${st.no_text
-            ? '<span class="code">текст не извлечён – проверить вручную</span> '
+            ? '<span class="code">недостаточно текста – проверить вручную</span> '
             : ''}${st.fails.length
             ? '<span class="sub">не пройдено:</span> ' + st.fails.map(c => `<span class="code">${esc(c)}</span>`).join(' ')
             : st.gost == null ? '<span class="sub">ГОСТ не проверялся</span>'
@@ -734,7 +733,7 @@
           </div></div>
         </div>`).join('')
         : s.plag == null ? '<div class="empty">Недостаточно текста для сравнения.</div>'
-          : '<div class="empty">Совпадений выше порога не найдено.</div>';
+          : '<div class="empty">Совпадений, достигших порога, не найдено.</div>';
 
       const fails = (s.fail_counts || []);
       const withIssues = (s.students || []).filter(st => st.error || st.no_text || st.fails.length).length;
