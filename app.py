@@ -59,10 +59,10 @@ try:
 except Exception:
     WEASYPRINT_OK = False
 
-from checker import (accounts, branding, convert, db, grading, job_store,
+from checker import (accounts, branding, convert, db, gost_7097, grading, job_store,
                      releases, sqlmigrate, summary as summary_mod, teams)
 from checker.extractor        import extract_report
-from checker.gost             import check_gost, GOST_CHECKS, ALL_CODES, FLAW_TEXT
+from checker.gost             import check_gost, GOST_CHECKS, ALL_CODES, FLAW_TEXT, STANDARD
 from checker.job_store        import JOB_ID_RE
 from checker.text_plagiarism  import check_text_plagiarism, has_comparable_text, normalize_text
 from checker.image_plagiarism import check_image_plagiarism
@@ -360,6 +360,7 @@ def _migrate_legacy_ownership():
 
 
 GOST_SCHEMA = 5   # version 5 stores an empty selection explicitly
+WEIGHT_CODES = ALL_CODES + gost_7097.WEIGHT_CODES
 
 
 def _default_gost(conf):
@@ -367,6 +368,24 @@ def _default_gost(conf):
     if not codes and conf.get('gost_schema') != GOST_SCHEMA:
         return ALL_CODES  # older settings used [] as shorthand for all checks
     return codes
+
+
+def _criteria_context(conf):
+    """Keep the administrator's defaults and the launch form in sync."""
+    weights = grading.clean_weights(conf.get('gost_weights'), WEIGHT_CODES)
+    return dict(
+        gost_checks=GOST_CHECKS,
+        enabled_codes=_default_gost(conf),
+        ord_checks=gost_7097.GOST_CHECKS,
+        ord_label=gost_7097.STANDARD_LABEL,
+        ord_status=gost_7097.STATUS,
+        ord_enabled_codes=conf.get('default_ord', gost_7097.ALL_CODES),
+        ord_advisory_codes=gost_7097.ADVISORY_CODES,
+        ord_document_types=gost_7097.CHECK_DOCUMENT_TYPES,
+        document_types=gost_7097.DOCUMENT_TYPES,
+        weights={c: weights.get(c, grading.DEFAULT_WEIGHT) for c in WEIGHT_CODES},
+        scale=grading.clean_scale(conf.get('grade_scale')),
+    )
 
 
 def _migrate_settings():
@@ -837,6 +856,10 @@ def _public_job(job: dict) -> dict:
     data = {k: v for k, v in job.items()
             if k != 'report_html' and not k.startswith('_')}
     data.setdefault('mode', 'full')
+    data.setdefault('standard', STANDARD)
+    data.setdefault('standard_label', gost_7097.STANDARD_LABEL
+                    if data['standard'] == gost_7097.STANDARD else f'ГОСТ {STANDARD}')
+    data.setdefault('save_memory', data['standard'] == STANDARD)
     summary = data.get('summary')
     if summary and 'groups' not in summary:
         labels = [summary.get('group'), *(s.get('group') for s in summary.get('students', []))]
@@ -884,7 +907,7 @@ def _all_jobs(user):
 @app.route('/')
 @login_required
 def index():
-    return render_template('checks.html', page='checks', flaw_text=FLAW_TEXT)
+    return render_template('checks.html', page='checks', flaw_text=FLAW_TEXT | gost_7097.FLAW_TEXT)
 
 
 @app.route('/overview')
@@ -898,13 +921,7 @@ def overview():
 @permission_required('run_checks')
 def new_check():
     conf = accounts.get_settings()
-    enabled = _default_gost(conf)
-    weights = grading.clean_weights(conf.get('gost_weights'))
-    return render_template('new.html', page='new', gost_checks=GOST_CHECKS,
-                           enabled_codes=enabled,
-                           weights={c: weights.get(c, grading.DEFAULT_WEIGHT)
-                                    for c in ALL_CODES},
-                           scale=grading.clean_scale(conf.get('grade_scale')),
+    return render_template('new.html', page='new', **_criteria_context(conf),
                            upload_max_mb=UPLOAD_MAX_MB,
                            upload_max_text=_mb_text(UPLOAD_MAX_MB),
                            threshold=grading.as_percent(float(conf.get('default_threshold', 0.6))))
@@ -1077,6 +1094,9 @@ def admin_settings():
                     else form.get('gost'))
         if raw_gost is not None:
             settings.update(default_gost=_parse_enabled_checks(raw_gost), gost_schema=GOST_SCHEMA)
+        if 'ord_item' in form:
+            settings['default_ord'] = _parse_enabled_checks(
+                ','.join(form.getlist('ord_item')), gost_7097.ALL_CODES)
         accounts.save_settings(settings)
         flash('Настройки сохранены')
         return redirect(url_for('admin_settings'))
@@ -1096,14 +1116,8 @@ def admin_settings():
          'Доступен' if WEASYPRINT_OK else 'Не установлен'),
         ('База отпечатков', f'{len(load_store())} записей', 'ok', 'Норма'),
     ]
-    weights = grading.clean_weights(conf.get('gost_weights'))
     return render_template('settings.html', page='settings', conf=conf,
-                           gost_checks=GOST_CHECKS,
-                           enabled_codes=_default_gost(conf),
-                           weights={c: weights.get(c, grading.DEFAULT_WEIGHT)
-                                    for c in ALL_CODES},
-                           scale=grading.clean_scale(conf.get('grade_scale')),
-                           health=health)
+                           **_criteria_context(conf), health=health)
 
 
 @app.route('/admin/migration')
@@ -1348,7 +1362,7 @@ def _overview_stats(user) -> dict:
     for s in summaries:
         for code, count in s.get('fail_counts', []):
             fails[code] = fails.get(code, 0) + count
-    names = {c[0]: c[1] for c in GOST_CHECKS}
+    names = {c[0]: c[1] for c in GOST_CHECKS} | gost_7097.CHECK_NAMES
     top = sorted(fails.items(), key=lambda kv: -kv[1])[:6]
     top_violations = [
         {'code': c, 'name': names.get(c, c), 'count': n,
@@ -1391,7 +1405,7 @@ def _overview_stats(user) -> dict:
 
 # ─────────────────────────  Shared job helpers  ─────────────────────────
 
-def _parse_enabled_checks(raw):
+def _parse_enabled_checks(raw, codes=ALL_CODES):
     """Translate the form's `gost` value into a list of check codes.
 
     raw is None when the field is absent (legacy clients / API) -> None means
@@ -1401,17 +1415,17 @@ def _parse_enabled_checks(raw):
     if raw is None:
         return None
     picked = {c.strip().upper() for c in raw.split(',') if c.strip()}
-    return [c for c in ALL_CODES if c in picked]
+    return [c for c in codes if c in picked]
 
 
 def _parse_weights_form(form) -> dict:
     """Веса критериев из полей `weight_S1`, `weight_F2`… настроек."""
     return grading.clean_weights(
-        {code: form.get(f'weight_{code}') for code in ALL_CODES
-         if form.get(f'weight_{code}') is not None})
+        {code: form.get(f'weight_{code}') for code in WEIGHT_CODES
+         if form.get(f'weight_{code}') is not None}, WEIGHT_CODES)
 
 
-def _grade_params(form) -> tuple:
+def _grade_params(form, codes=ALL_CODES) -> tuple:
     """(weights, scale) для запускаемой проверки.
 
     Форма может прислать свои – «S1:100,F2:40». Чего нет в запросе, берётся из
@@ -1419,21 +1433,50 @@ def _grade_params(form) -> tuple:
     администраторским весам.
     """
     conf = accounts.get_settings()
-    weights = grading.clean_weights(form.get('weights')) \
-        or grading.clean_weights(conf.get('gost_weights'))
+    weights = grading.clean_weights(form.get('weights'), codes) \
+        or grading.clean_weights(conf.get('gost_weights'), codes)
     scale = grading.clean_scale(form.get('scale') or conf.get('grade_scale'))
     return weights, scale
+
+
+def _flag(form, field, default=False) -> bool:
+    value = form.get(field)
+    if value is None:
+        return default
+    value = value.strip().lower()
+    if value in ('0', 'false', 'no', 'off'):
+        return False
+    if value in ('1', 'true', 'yes', 'on'):
+        return True
+    abort(400, description=f'Параметр {field} должен быть равен 0 или 1.')
 
 
 def _check_options(form) -> dict:
     mode = form.get('mode', 'full')
     if mode not in ('full', 'gost_only'):
         abort(400, description='Неизвестный режим проверки. Выберите full или gost_only.')
-    enabled = _parse_enabled_checks(form.get('gost'))
+    standard = form.get('standard', STANDARD)
+    if standard not in (STANDARD, gost_7097.STANDARD):
+        abort(400, description=f'Неизвестный стандарт. Выберите {STANDARD} или {gost_7097.STANDARD}.')
+    administrative = standard == gost_7097.STANDARD
+    document_type = form.get('document_type', 'generic')
+    long_term = _flag(form, 'long_term')
+    if document_type not in gost_7097.DOCUMENT_TYPES:
+        abort(400, description='Неизвестный вид документа.')
+    if not administrative and (document_type != 'generic' or long_term):
+        abort(400, description='Вид документа и срок хранения применимы только к ГОСТ Р 7.0.97-2025.')
+
+    codes = gost_7097.applicable_codes(document_type) if administrative else ALL_CODES
+    enabled = _parse_enabled_checks(form.get('gost'), codes)
     if mode == 'gost_only' and enabled == []:
-        abort(400, description='Выберите хотя бы один критерий ГОСТ.')
-    weights, scale = _grade_params(form)
+        abort(400, description='Выберите хотя бы один применимый критерий ГОСТ.')
+    weight_codes = [c for c in codes if c in WEIGHT_CODES]
+    weights, scale = _grade_params(form, weight_codes)
     return {
+        'standard': standard,
+        'document_type': document_type,
+        'long_term': long_term,
+        'save_memory': _flag(form, 'save_memory', default=not administrative),
         'threshold': (_float_field(form, 'threshold', 0.6, 0.0, 1.0)
                       if mode == 'full' else None),
         'use_memory': mode == 'full' and _parse_use_memory(form.get('use_memory')),
@@ -1634,8 +1677,7 @@ def _upload_limit_message():
     return f'Объём партии больше допустимых {UPLOAD_MAX_MB} МБ'
 
 
-def _start_job(uploaded, threshold: float | None, owner, enabled_checks=None,
-               use_memory=True, weights=None, scale=grading.DEFAULT_SCALE):
+def _start_job(uploaded, threshold: float | None, owner, **options):
     """Принять файлы одним запросом и запустить проверку.
 
     Лимит партии считается по принятым файлам без заголовков multipart.
@@ -1661,18 +1703,18 @@ def _start_job(uploaded, threshold: float | None, owner, enabled_checks=None,
         shutil.rmtree(tmp_dir, ignore_errors=True)
         return None, f'Ошибка при загрузке: {e}', 500
 
-    return _launch(tmp_dir, threshold, owner, enabled_checks, use_memory,
-                   weights, scale)
+    return _launch(tmp_dir, threshold, owner, **options)
 
 
 def _launch(tmp_dir: str, threshold: float | None, owner, enabled_checks=None,
-            use_memory=True, weights=None, scale=grading.DEFAULT_SCALE):
+            use_memory=True, weights=None, scale=grading.DEFAULT_SCALE, *,
+            standard=STANDARD, document_type='generic', long_term=False, save_memory=None):
     """Пересчитать принятые файлы и запустить поток проверки.
 
     enabled_checks: list of GOST check codes to evaluate, or None for all.
     threshold: None for a GOST-only check. Zero is a valid comparison threshold.
-    use_memory: when False, skip comparison against stored fingerprints
-    (new reports are still added to the base).
+    use_memory: when False, skip comparison against stored fingerprints.
+    save_memory: independently controls adding this batch to the archive.
     weights/scale: «процент использования» каждого критерия и шкала оценки.
     Захватываются в момент запуска – оценка не должна меняться задним числом.
 
@@ -1702,6 +1744,9 @@ def _launch(tmp_dir: str, threshold: float | None, owner, enabled_checks=None,
         return None, 'Работы не найдены в загруженных данных ' \
                      '(принимаются PDF, DOCX, ODT, DOC)', 400
 
+    administrative = standard == gost_7097.STANDARD
+    label = (gost_7097.standard_label(document_type, long_term) if administrative
+             else f'ГОСТ {standard}')
     job = {
         'status':     'processing',
         'progress':   0,
@@ -1709,6 +1754,11 @@ def _launch(tmp_dir: str, threshold: float | None, owner, enabled_checks=None,
         'total':      expected,
         'done_files': 0,
         'mode':       'gost_only' if threshold is None else 'full',
+        'standard':   standard,
+        'standard_label': label,
+        'document_type': document_type if administrative else None,
+        'long_term':  long_term,
+        'save_memory': not administrative if save_memory is None else save_memory,
         'text_pairs': None if threshold is None else 0,
         'img_pairs':  None if threshold is None else 0,
         'created_at': datetime.now().strftime('%d.%m.%Y %H:%M'),
@@ -2588,7 +2638,8 @@ def _publish_job(job_id, owner, html, reports, completed):
                 raise JobCancelled
             completed['beat'] = time.time()
             with sqlmigrate.transaction():
-                add_reports(reports, job_id, owner)
+                if job.get('save_memory', True):
+                    add_reports(reports, job_id, owner)
                 job_store.save(job_id, dict(_public_job(job), **completed))
                 staged.replace(target)
                 published = True
@@ -2657,29 +2708,47 @@ def _process_job(job_id: str, tmp_dir: str, threshold: float | None,
 
         # 2. Extract
         _stop_point(job_id)
+        administrative = live_job.get('standard') == gost_7097.STANDARD
+        standard_label = live_job.get('standard_label', f'ГОСТ {STANDARD}')
         reports = []
         extract_end, gost_end = (44, 52) if compare else (70, 88)
         for i, path in enumerate(pdf_paths):
             _tick(job_id, 5, extract_end, i, n,
                   f'Извлечение {i+1} из {n}: {origins.get(path, "")[:60]}…')
-            reports.append(extract_report(path, origins.get(path, '')))
+            reports.append(extract_report(path, origins.get(path, ''), administrative=administrative))
             _update(job_id, done_files=i + 1)
         # Непрочитанные работы идут дальше наравне с прочитанными: карточка с
         # ошибкой в отчёте нужна ровно затем, чтобы работа не исчезла из
         # ведомости незаметно для преподавателя.
         for path, reason in failures:
-            reports.append(extract_report(path, origins.get(path, ''), reason))
+            reports.append(extract_report(path, origins.get(path, ''), reason,
+                                          administrative=administrative))
         _update(job_id, progress=extract_end, step='Извлечение завершено', done_files=n)
 
         # Keep failed files in the roster, but never score or compare them.
         saveable = [r for r in reports if not r.get('error')]
         no_text = {r['path'] for r in saveable
                    if not has_comparable_text(normalize_text(r['full_text']))}
+        manual_count = 0
         for i, r in enumerate(reports):
             _tick(job_id, extract_end, gost_end, i, n,
-                  f'Проверка ГОСТ 7.32-2017: {i+1} из {n}…')
-            r['gost_results'] = ([] if r.get('error') or r['path'] in no_text
-                                 else check_gost(r, enabled_checks))
+                  f'Проверка {standard_label}: {i+1} из {n}…')
+            # Для сравнения нужно 30 слов, для проверки короткого письма
+            # достаточно извлекаемого текста. Номера на скане не считаем.
+            unreadable = r['path'] in no_text
+            if administrative:
+                unreadable = not gost_7097.has_text(r['full_text'])
+                r.update(standard=gost_7097.STANDARD, standard_label=standard_label,
+                         format_unreadable=unreadable)
+            if r.get('error') or unreadable:
+                r['gost_results'] = []
+                if not r.get('error'):
+                    manual_count += 1
+            elif administrative:
+                r['gost_results'] = gost_7097.check_gost(
+                    r, enabled_checks, live_job['document_type'], live_job['long_term'])
+            else:
+                r['gost_results'] = check_gost(r, enabled_checks)
 
         historical = [to_virtual_report(k, v) for k, v in store.items()]
         if compare:
@@ -2690,23 +2759,26 @@ def _process_job(job_id: str, tmp_dir: str, threshold: float | None,
             text_plag = {'no_text': sorted(no_text)}
             img_plag = {}
 
-        # Both modes publish the report and its fingerprints together.
+        # Publish the report together with any requested fingerprints.
         _stop_point(job_id)
         _update(job_id, progress=88, step='Генерация HTML-отчёта…')
         html = generate_html_report(
             reports, historical, text_plag, img_plag, threshold, job_id=job_id,
             weights=weights, scale=scale
         )
-        _update(job_id, progress=95, step='Сохранение отпечатков в базу…')
+        archive = live_job.get('save_memory', True)
+        _update(job_id, progress=95, step=('Сохранение отпечатков в базу…' if archive
+                                          else 'Сохранение отчёта…'))
         failed = n - len(saveable)
         not_read = f' Не удалось прочитать: {failed}.' if failed else ''
-        manual = f' Недостаточно текста: {len(no_text)}.' if no_text else ''
+        manual = f' Недостаточно текста: {manual_count}.' if manual_count else ''
+        saved = (f'сохранено в базу: {len(saveable)}.' if archive
+                 else 'сохранение в базу заимствований отключено.')
         completed = dict(
             status='done', progress=100,
             summary=summary_mod.build(reports, historical, text_plag,
                                       img_plag, threshold, weights, scale),
-            step=f'Готово! Прочитано {len(saveable)} из {n}, '
-                 f'сохранено в базу: {len(saveable)}.{not_read}{manual}',
+            step=f'Готово! Прочитано {len(saveable)} из {n}, {saved}{not_read}{manual}',
         )
         _publish_job(job_id, owner, html, saveable, completed)
 
@@ -2755,6 +2827,9 @@ def api_health():
 def api_create_job():
     """Start a check. Multipart form: files=<pdf|docx|odt|doc|zip>… ,
     mode=full|gost_only (optional; default full), threshold=0.0-1.0,
+    standard=7.32-2017|7.0.97-2025 (default 7.32-2017),
+    document_type=generic|letter|order|protocol|act|certificate, long_term=0|1,
+    save_memory=0|1 (default 0 for 7.0.97-2025, 1 for 7.32-2017),
     gost=<comma-separated check codes> (optional; omit for all checks),
     use_memory=0|1 (optional; 0 skips comparison against the stored base),
     weights=<S1:100,F2:40> (optional; per-criterion weight for the recommended

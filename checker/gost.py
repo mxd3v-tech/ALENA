@@ -1,6 +1,7 @@
 """GOST 7.32-2017 compliance checker for PDF reports."""
 import re
 
+STANDARD = '7.32-2017'
 PT_PER_MM = 2.834645669
 # Required margins (mm) per GOST 7.32 п.6.1.1
 MARGIN_LEFT   = 30

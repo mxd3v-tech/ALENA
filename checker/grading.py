@@ -28,7 +28,7 @@ def similarity_percent(similarity: float, threshold: float) -> int | float:
     return int(pct) if pct.is_integer() else pct
 
 
-def clean_weights(raw) -> dict:
+def clean_weights(raw, allowed_codes=ALL_CODES) -> dict:
     """Веса из формы, JSON или API → {код: 0…100}. Мусор отбрасывается."""
     if not raw:
         return {}
@@ -44,7 +44,7 @@ def clean_weights(raw) -> dict:
         return out
     for code, value in raw.items():
         code = str(code).strip().upper()
-        if code not in ALL_CODES:
+        if code not in allowed_codes:
             continue
         try:
             out[code] = max(0, min(100, int(round(float(value)))))
@@ -85,10 +85,15 @@ def as_score(pct, scale: int = DEFAULT_SCALE):
 
 
 def applicable_results(report: dict, no_text: bool) -> list:
-    """Keep the saved summary and both report formats on the same scoring rule."""
-    if report.get('error') or no_text:
+    """Короткое письмо может быть пригодно для ГОСТ даже без сравнения текста."""
+    if report.get('error') or report.get('format_unreadable', no_text):
         return []
     return report.get('gost_results') or []
+
+
+def scored_results(results: list) -> list:
+    """Рекомендации и непроверяемые параметры не меняют ни балл, ни долю ГОСТ."""
+    return [c for c in results or [] if not c.get('advisory')]
 
 
 def grade(gost_results: list, weights: dict = None,
@@ -99,7 +104,7 @@ def grade(gost_results: list, weights: dict = None,
     score – та же оценка в баллах шкалы (None, когда шкала – проценты);
     lost  – что именно стоило баллов, от самого дорогого критерия к дешёвому.
     """
-    results = gost_results or []
+    results = scored_results(gost_results)
     codes = [c['code'] for c in results]
     share = shares(weights, codes)
 
@@ -122,7 +127,7 @@ def grade(gost_results: list, weights: dict = None,
     }
 
 
-def flaws(gost_results: list) -> list:
+def flaws(gost_results: list, *, advisory: bool = False) -> list:
     """Непройденные критерии как замечания: [{code, text, details}].
 
     Порядок сохраняется – он совпадает с порядком критериев в ГОСТ-таблице,
@@ -130,7 +135,7 @@ def flaws(gost_results: list) -> list:
     """
     out = []
     for c in gost_results or []:
-        if c.get('passed'):
+        if c.get('passed') or bool(c.get('advisory')) != advisory:
             continue
         code = c.get('code', '')
         out.append({
@@ -143,6 +148,30 @@ def flaws(gost_results: list) -> list:
             'details': (c.get('details') or '').strip(),
         })
     return out
+
+
+def assessment(report: dict, no_text: bool, compare: bool, weights: dict,
+               scale: int) -> dict:
+    """Общие для истории и отчёта результаты проверки оформления."""
+    unreadable = report.get('format_unreadable', no_text)
+    results = applicable_results(report, no_text)
+    mark = None if unreadable else grade(results, weights, scale)
+    total = mark['criteria'] if mark else 0
+    failed = flaws(results)
+    fields = {
+        'no_text': unreadable,
+        'gost': round((total - len(failed)) / total * 100) if total else None,
+        'fails': [f['code'] for f in failed],
+        'flaws': failed,
+        'grade': mark,
+    }
+    if 'format_unreadable' in report or total != len(results):
+        fields.update(
+            short_text=compare and no_text and not unreadable,
+            recommendations=flaws(results, advisory=True),
+            advisory_only=bool(results) and not total,
+        )
+    return fields
 
 
 def feedback_lines(student: dict, threshold_pct: float = None,
@@ -158,6 +187,12 @@ def feedback_lines(student: dict, threshold_pct: float = None,
             line += f' ({flaw["details"]})'
         lines.append(line)
 
+    for recommendation in student.get('recommendations', []):
+        note = 'без оценки'
+        if details and recommendation.get('details'):
+            note += f', {recommendation["details"]}'
+        lines.append(f'{recommendation["text"]} ({note})')
+
     if student.get('no_text'):
         if threshold_pct is None:
             lines.append('Текст из файла не извлекается в достаточном объёме. '
@@ -166,6 +201,8 @@ def feedback_lines(student: dict, threshold_pct: float = None,
             lines.append('Текст из файла не извлекается в достаточном объёме. '
                          'Проверьте текст и оформление вручную. '
                          'Извлечённые изображения участвуют в сравнении.')
+    elif student.get('short_text') and threshold_pct is not None:
+        lines.append('Текста недостаточно для сравнения на заимствования.')
 
     plag = student.get('plag')
     if (plag is not None and threshold_pct is not None
@@ -183,11 +220,15 @@ def feedback_text(student: dict, threshold_pct: float = None,
     if student.get('group'):
         head += f', {student["group"]}'
 
-    if not lines:
+    if not lines and student.get('advisory_only'):
+        body = 'Проверены только рекомендации. Оценка не выставляется.'
+    elif not lines:
         body = ('ГОСТ не проверялся.' if 'gost' in student and student['gost'] is None
                 else 'Замечаний по оформлению нет.')
     else:
-        body = 'Замечания по оформлению:\n' + '\n'.join(bullet + l for l in lines)
+        title = ('Результаты проверки' if student.get('recommendations') or student.get('short_text')
+                 else 'Замечания по оформлению:')
+        body = title + '\n' + '\n'.join(bullet + l for l in lines)
 
     g = {} if student.get('no_text') else (student.get('grade') or {})
     tail = ''

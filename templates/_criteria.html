@@ -1,0 +1,37 @@
+{# В форме проверки видны критерии одного стандарта, в настройках — обоих. #}
+{% macro criteria(ord=false) %}
+  {% set settings = page == 'settings' %}
+  {% set checks = ord_checks if ord else gost_checks %}
+  {% set enabled = ord_enabled_codes if ord else enabled_codes %}
+  {% set groups = [('structure', 'Реквизиты' if ord else 'Структурные элементы'),
+                   ('format', 'Оформление')] %}
+  {% if ord %}
+    {% set groups = groups + [('advisory', 'Рекомендации без снижения балла')] %}
+  {% endif %}
+  {% for category, label in groups %}
+    <div class="eyebrow">{{ label }}</div>
+    <div class="gost-cols crit-list{% if settings %} weighing{% endif %}">
+      {% for code, name, group, hint in checks %}
+        {% set advisory = ord and code in ord_advisory_codes %}
+        {% if category == ('advisory' if advisory else group) %}
+          <div class="crit"{% if ord and not settings and code in ord_document_types %} data-document-types="{{ ord_document_types[code] | join(' ') }}"{% endif %}>
+            <label class="check">
+              <input type="checkbox" value="{{ code }}" {% if code in enabled %}checked{% endif %}
+                     {% if settings %}class="{{ 'ord-def' if ord else 'gost-def' }}" name="{{ 'ord_item' if ord else 'gost_item' }}"
+                     {% else %}class="gost-cb{% if ord %} ord-cb{% endif %}"{% endif %}>
+              <span><span class="mono" style="color:var(--muted)">{{ code }}</span> <span class="has-hint" title="{{ hint }}">{{ name }}</span></span>
+            </label>
+            {% if not advisory %}
+            <span class="crit-w">
+              <input type="number" class="w-in" data-code="{{ code }}" min="0" max="100" step="1"
+                     {% if settings %}name="weight_{{ code }}"{% endif %}
+                     value="{{ weights[code] }}" aria-label="Вес критерия {{ code }}, %">
+              <b class="mono crit-share" data-share="{{ code }}">–</b>
+            </span>
+            {% endif %}
+          </div>
+        {% endif %}
+      {% endfor %}
+    </div>
+  {% endfor %}
+{% endmacro %}

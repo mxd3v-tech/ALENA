@@ -3,6 +3,8 @@
 {% block heading %}Настройки{% endblock %}
 {% block subheading %}Значения по умолчанию, пароли, состояние системы{% endblock %}
 
+{% from '_criteria.html' import criteria with context %}
+
 {% block content %}
 <form method="post">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -42,43 +44,35 @@
         </div>
       </div>
 
-      <div class="section">
+      {% for standard, label, ord in [('7.32-2017', 'ГОСТ 7.32-2017', false),
+                                      ('7.0.97-2025', 'ГОСТ Р 7.0.97-2025', true)] %}
+      <div class="section" data-standard="{{ standard }}">
         <div class="section-head">
-          <h2>Критерии ГОСТ по умолчанию</h2>
+          <h2>Критерии {{ label }} по умолчанию{% if ord %} <span class="chip brand">{{ ord_status }}</span>{% endif %}</h2>
           <span class="spacer"></span>
-          <button class="btn sm" type="button" onclick="document.querySelectorAll('.gost-def').forEach(c => c.checked = true); window.alenaRecalcWeights()">Все</button>
-          <button class="btn sm" type="button" onclick="document.querySelectorAll('.gost-def').forEach(c => c.checked = false); window.alenaRecalcWeights()">Снять</button>
+          <button class="btn sm" type="button" data-select="all">Все</button>
+          <button class="btn sm" type="button" data-select="none">Снять</button>
         </div>
         <div class="section-body">
-          <div class="gost-cols crit-list weighing">
-            {% for code, name, group, hint in gost_checks %}
-            <div class="crit">
-              <label class="check">
-                <input type="checkbox" class="gost-def" name="gost_item" value="{{ code }}"
-                       {% if code in enabled_codes %}checked{% endif %}>
-                <span><span class="mono" style="color:var(--muted)">{{ code }}</span> <span class="has-hint" title="{{ hint }}">{{ name }}</span></span>
-              </label>
-              <span class="crit-w">
-                <input type="number" class="w-in" name="weight_{{ code }}" data-code="{{ code }}"
-                       min="0" max="100" step="5" value="{{ weights[code] }}"
-                       aria-label="Вес критерия {{ code }}, %">
-                <b class="mono crit-share" data-share="{{ code }}">–</b>
-              </span>
-            </div>
-            {% endfor %}
-          </div>
-          <p class="hint" style="margin:14px 0 0;">Сканы и экспорт из LaTeX часто дают ложные срабатывания
-            по шрифту и полям – такие критерии можно снять здесь один раз для всех.</p>
-          <p class="hint" style="margin:8px 0 0;">Во втором поле задайте вес от 0 до 100.
-            Справа показана доля критерия в оценке. При нулевом весе замечание останется в отзыве.
+          {{ criteria(ord=ord) }}
+          {% if not ord %}
+          <p class="hint">В сканах и документах из LaTeX шрифты и поля иногда распознаются неточно.
+            Такие критерии можно снять здесь для всех проверок.</p>
+          {% endif %}
+          <p class="hint">Задайте веса от 0 до 100. Справа показана доля критерия в оценке.
+            При нулевом весе замечание останется в отзыве.
             Если все выбранные веса равны нулю, критерии учитываются поровну.
-            Преподаватель может изменить веса при запуске проверки.</p>
-          <div style="display:flex;gap:8px;margin-top:12px;">
-            <button class="btn sm" type="button" id="w-equal">Сделать равными</button>
-          </div>
-          <input type="hidden" name="gost_item" value="">
+            {% if ord %}
+              При проверке доли пересчитываются с учётом вида документа и применимости критерия.
+            {% else %}
+              Преподаватель может изменить веса при запуске проверки.
+            {% endif %}
+          </p>
+          <button class="btn sm" type="button" data-equal>Сделать веса равными</button>
+          <input type="hidden" name="{{ 'ord_item' if ord else 'gost_item' }}" value="">
         </div>
       </div>
+      {% endfor %}
     </div>
 
     <div>

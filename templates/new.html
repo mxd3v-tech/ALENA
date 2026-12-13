@@ -1,7 +1,9 @@
 {% extends "layout.html" %}
 {% block title %}Новая проверка{% endblock %}
 {% block heading %}Новая проверка{% endblock %}
-{% block subheading %}Загрузите отчёты и выберите, что проверять{% endblock %}
+{% block subheading %}Выберите стандарт и загрузите документы{% endblock %}
+
+{% from '_criteria.html' import criteria with context %}
 
 {% block content %}
 <form id="upload-form" data-max-mb="{{ upload_max_mb }}">
@@ -33,6 +35,38 @@
 
   <div class="grid-2">
     <div>
+      <div class="section">
+        <div class="section-body">
+          <div class="field">
+            <label for="standard">Стандарт оформления</label>
+            <select id="standard" name="standard">
+              <option value="7.32-2017">ГОСТ 7.32-2017 · Отчёты</option>
+              <option value="7.0.97-2025">{{ ord_label }} · Деловые документы</option>
+            </select>
+          </div>
+          <div id="ord-settings" hidden>
+            <div class="field">
+              <label for="document-type">Вид документа для всех файлов</label>
+              <select id="document-type" name="document_type">
+                {% for value, label in document_types.items() %}
+                <option value="{{ value }}">{{ label }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <label class="check">
+              <input type="checkbox" id="long-term" name="long_term">
+              <span><b>Срок хранения свыше 10 лет</b><br>
+                <span class="hint">Минимальное левое поле увеличится с 20 до 30 мм.</span></span>
+            </label>
+            <label class="check">
+              <input type="checkbox" id="save-memory" name="save_memory" autocomplete="off">
+              <span><b>Сохранить в базе заимствований</b><br>
+                <span class="hint">Коллеги из ваших групп смогут видеть и выгружать текст и миниатюры изображений.
+                  История проверки и HTML-отчёт сохраняются в любом случае.</span></span>
+            </label>
+          </div>
+        </div>
+      </div>
       <div class="section" role="radiogroup" aria-labelledby="mode-title">
         <div class="section-head"><h2 id="mode-title">Режим проверки</h2></div>
         <div class="section-body">
@@ -44,7 +78,7 @@
           <label class="check">
             <input type="radio" name="mode" value="gost_only">
             <span><b>Только ГОСТ</b><br>
-              <span class="hint">Проверить оформление и сохранить отпечатки работ для будущих сравнений.</span></span>
+              <span class="hint">Проверить оформление без поиска заимствований.</span></span>
           </label>
         </div>
       </div>
@@ -53,12 +87,13 @@
         <div class="section-body">
           <div class="dropzone" id="dropzone">
             <input type="file" id="file-input" name="files" multiple accept=".pdf,.docx,.odt,.doc,.zip" aria-label="Выбрать файлы">
-            <div class="dz-title">Перетащите отчёты сюда</div>
-            <div class="dz-sub">ZIP-архив группы или отдельные работы · PDF, DOCX, ODT, DOC · до {{ upload_max_text }}</div>
+            <div class="dz-title">Перетащите документы сюда</div>
+            <div class="dz-sub">ZIP-архив или отдельные файлы · PDF, DOCX, ODT, DOC · до {{ upload_max_text }}</div>
           </div>
           <input type="file" id="folder-input" webkitdirectory multiple hidden>
           <button class="btn sm" type="button" id="choose-folder" hidden style="margin-top:10px;">Выбрать папку</button>
           <div id="file-list" style="margin-top:12px;"></div>
+          <span class="hint" id="archive-hint">В обоих режимах отпечатки сохраняются в базе для будущих сравнений.</span>
         </div>
       </div>
 
@@ -74,8 +109,7 @@
             <input type="checkbox" id="use-memory" checked>
             <span><b>Сравнивать с базой отчётов</b><br>
               <span class="hint">Ищем совпадения с работами, которые ранее проверяли вы
-                и коллеги из ваших групп преподавателей. Новые отпечатки сохраняются
-                и при отключённом сравнении с базой.</span></span>
+                и коллеги из ваших групп преподавателей.</span></span>
           </label>
         </div>
       </div>
@@ -83,7 +117,9 @@
 
     <div class="section">
       <div class="section-head">
-        <h2>Критерии ГОСТ 7.32-2017</h2>
+        <h2><span id="criteria-title">Критерии ГОСТ 7.32-2017</span>
+          <span class="chip brand" id="criteria-status" hidden>{{ ord_status }}</span>
+        </h2>
         <span class="spacer"></span>
         <button class="btn sm" type="button" id="gost-weights" aria-pressed="false">Веса критериев</button>
         <button class="btn sm" type="button" id="gost-all">Все</button>
@@ -111,43 +147,17 @@
           </div>
         </div>
 
-        <div class="eyebrow" style="margin-bottom:7px;">Структурные элементы</div>
-        <div class="gost-cols crit-list">
-          {% for code, name, group, hint in gost_checks if group == 'structure' %}
-          <div class="crit">
-            <label class="check">
-              <input type="checkbox" class="gost-cb" value="{{ code }}" {% if code in enabled_codes %}checked{% endif %}>
-              <span><span class="mono" style="color:var(--muted)">{{ code }}</span> <span class="has-hint" title="{{ hint }}">{{ name }}</span></span>
-            </label>
-            <span class="crit-w">
-              <input type="number" class="w-in" data-code="{{ code }}" min="0" max="100" step="5"
-                     value="{{ weights[code] }}" aria-label="Вес критерия {{ code }}, %">
-              <b class="mono crit-share" data-share="{{ code }}">–</b>
-            </span>
-          </div>
-          {% endfor %}
+        <div data-standard="7.32-2017">
+          {{ criteria() }}
         </div>
-
-        <div class="eyebrow" style="margin:16px 0 7px;">Оформление</div>
-        <div class="gost-cols crit-list">
-          {% for code, name, group, hint in gost_checks if group == 'format' %}
-          <div class="crit">
-            <label class="check">
-              <input type="checkbox" class="gost-cb" value="{{ code }}" {% if code in enabled_codes %}checked{% endif %}>
-              <span><span class="mono" style="color:var(--muted)">{{ code }}</span> <span class="has-hint" title="{{ hint }}">{{ name }}</span></span>
-            </label>
-            <span class="crit-w">
-              <input type="number" class="w-in" data-code="{{ code }}" min="0" max="100" step="5"
-                     value="{{ weights[code] }}" aria-label="Вес критерия {{ code }}, %">
-              <b class="mono crit-share" data-share="{{ code }}">–</b>
-            </span>
-          </div>
-          {% endfor %}
+        <div data-standard="7.0.97-2025" hidden>
+          {{ criteria(ord=true) }}
+          <p class="hint">Оформление оценивается по видимому тексту PDF. Рекомендации и пункты,
+            которые требуют ручной проверки, не влияют на оценку.</p>
         </div>
 
         <p class="hint" style="margin:16px 0 0;">
-          В балл ГОСТ и в рекомендуемую оценку войдут только отмеченные критерии –
-          <b class="mono" id="gost-count"></b>.
+          Выбрано критериев – <b class="mono" id="gost-count" aria-live="polite"></b>.
         </p>
         <p class="hint" id="gost-required" role="status" hidden>Выберите хотя бы один критерий ГОСТ для запуска.</p>
       </div>

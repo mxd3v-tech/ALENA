@@ -12,13 +12,6 @@ from . import grading
 MAX_MATCHES = 500   # сколько совпадений хранится в дайджесте, см. build()
 
 
-def _gost_pct(results: list) -> int | None:
-    if not results:
-        return None
-    passed = sum(1 for c in results if c.get('passed'))
-    return round(passed / len(results) * 100)
-
-
 def _display_name(report: dict) -> str:
     student = report.get('student', {}) or {}
     # Когда фамилию из отчёта вытащить не удалось, показываем имя файла – но
@@ -82,23 +75,17 @@ def build(reports: list, historical: list, text_plag: dict, img_plag: dict,
         worst = max(row.values()) if row else 0.0
         # Работу без извлекаемого текста не с чем сравнивать: доля заимствования
         # у неё не «0 %», а «неизвестна», иначе скан выглядел бы чистым.
-        unreadable = path in no_text
-        results = grading.applicable_results(r, unreadable)
+        skip_comparison = path in no_text
         students.append({
             'work_id': work_ids[path],
             'filename': r.get('filename', ''),
             'fio':     _display_name(r),
             'group':   _group_of(r),
-            'gost':    _gost_pct(results),
+            **grading.assessment(r, skip_comparison, compare, weights, scale),
             'plag':    (grading.similarity_percent(worst, threshold)
-                        if compare and not unreadable else None),
-            'plag_flagged': (bool(row) and not unreadable and worst >= threshold
+                        if compare and not skip_comparison else None),
+            'plag_flagged': (bool(row) and not skip_comparison and worst >= threshold
                              if compare else None),
-            'no_text': unreadable,
-            'fails':   [c['code'] for c in results if not c.get('passed')],
-            'flaws':   grading.flaws(results),
-            'grade':   (None if unreadable
-                        else grading.grade(results, weights, scale)),
             'error':   None,
         })
 

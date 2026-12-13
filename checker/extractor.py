@@ -163,13 +163,16 @@ HEAD_MAX_CHARS = 60    # и занимает строку короче стро�
 LEADER_RE = re.compile(r'\.{4,}\s*\d{0,4}\s*$')
 
 
-def _text_lines(words: list) -> list:
-    """Слова, собранные в строки: их вершины совпадают с точностью до пункта."""
+def _text_lines(words: list, *, split_columns=False) -> list:
+    """Группируем слова по высоте. В деловом бланке реквизиты на одной
+    высоте могут быть раздельными, например отправитель слева и адресат справа.
+    """
     lines = []
     for w in sorted(words, key=lambda w: (w['top'], w['x0'])):
         if not w['text'].strip():
             continue
-        if lines and w['top'] - lines[-1]['top'] <= 3:
+        if (lines and w['top'] - lines[-1]['top'] <= 3
+                and (not split_columns or w['x0'] - lines[-1]['x1'] <= 15 * PT_PER_MM)):
             ln = lines[-1]
             ln['bottom'] = max(ln['bottom'], w['bottom'])
             ln['x0'] = min(ln['x0'], w['x0'])
@@ -181,7 +184,15 @@ def _text_lines(words: list) -> list:
     return lines
 
 
-def _content_bounds(page):
+def _page_lines(page, *, split_columns=False) -> list:
+    try:
+        words = page.extract_words() or []
+    except Exception:
+        return []
+    return _text_lines(words, split_columns=split_columns)
+
+
+def _content_bounds(page, lines):
     """Bounding box (x0, x1, top, bottom) of the page's text body, in points.
 
     Колонтитулы в измерении не участвуют: номер страницы, «- 5 -», «Отчёт по
@@ -200,14 +211,10 @@ def _content_bounds(page):
 
     Returns None when the page has no qualifying words.
     """
-    try:
-        words = page.extract_words() or []
-    except Exception:
-        return None
     h = float(page.height)
     band = HEAD_BAND_MM * PT_PER_MM
     content = []
-    for ln in _text_lines(words):
+    for ln in lines:
         short = len(ln['text']) <= HEAD_MAX_CHARS
         if short and (ln['bottom'] <= band or ln['top'] >= h - band):
             continue
@@ -258,7 +265,8 @@ def _extract_images(pdf_path: str) -> list:
     return images
 
 
-def extract_report(pdf_path: str, filename: str = '', error: str = '') -> dict:
+def extract_report(pdf_path: str, filename: str = '', error: str = '', *,
+                   administrative: bool = False) -> dict:
     """Разобрать PDF и собрать по нему report – словарь, с которым дальше
     работают все проверки.
 
@@ -271,6 +279,10 @@ def extract_report(pdf_path: str, filename: str = '', error: str = '') -> dict:
     Разбор пропускается, но карточка в отчёте остаётся: ФИО из имени файла
     известно, и преподаватель видит, чья именно работа не прошла, вместо того
     чтобы недосчитаться её в ведомости молча.
+
+    Для деловых документов сохраняем координаты строк, в том числе номера
+    страницы. На первом листе уже может идти текст. Фамилии из реквизитов
+    (адресата, подписи) не считаем именем студента.
     """
     result = {
         'path': pdf_path,
@@ -290,7 +302,8 @@ def extract_report(pdf_path: str, filename: str = '', error: str = '') -> dict:
 
     if error:
         result['error'] = error
-        result['student'] = _identify_student([], result['filename'])
+        if not administrative:
+            result['student'] = _identify_student([], result['filename'])
         return result
 
     try:
@@ -304,13 +317,16 @@ def extract_report(pdf_path: str, filename: str = '', error: str = '') -> dict:
 
                 meta = {
                     'page':     i + 1,
-                    'is_title': i == 0,
-                    'is_task':  _is_task_page(text),
+                    'is_title': not administrative and i == 0,
+                    'is_task':  not administrative and _is_task_page(text),
                     'is_front': False,
                     'fonts':    _classify_fonts(page),
                     'margins':  None,
                 }
-                bounds = _content_bounds(page)
+                lines = _page_lines(page, split_columns=administrative)
+                if administrative:
+                    meta.update(page_w=float(page.width), page_h=float(page.height), lines=lines)
+                bounds = _content_bounds(page, lines)
                 if bounds:
                     meta['margins'] = {
                         'page_w': float(page.width),
@@ -324,7 +340,7 @@ def extract_report(pdf_path: str, filename: str = '', error: str = '') -> dict:
             # Отдельным признаком, а не is_task: лист задания в отчёте
             # называется по первому опознанному, и продолжение не должно
             # выдавать себя за него.
-            front = _front_matter_pages(pages_meta, result['text_by_page'])
+            front = set() if administrative else _front_matter_pages(pages_meta, result['text_by_page'])
             for m in pages_meta:
                 if m['page'] in front:
                     m['is_front'] = True
@@ -378,7 +394,8 @@ def extract_report(pdf_path: str, filename: str = '', error: str = '') -> dict:
             # Margins: measured on every page that has body text (the title
             # page included – its frame must comply too), reported per page so
             # the check can name the offending ones.
-            page_bounds = [m['margins'] for m in pages_meta[1:] if m['margins']]
+            body_pages = pages_meta if administrative else pages_meta[1:]
+            page_bounds = [m['margins'] for m in body_pages if m['margins']]
             result['margins_by_page'] = [
                 dict(m['margins'], page=m['page'])
                 for m in pages_meta if m['margins']
@@ -397,13 +414,15 @@ def extract_report(pdf_path: str, filename: str = '', error: str = '') -> dict:
         # ФИО определяем и по нечитаемой работе: в ведомости она стоит строкой
         # «Иванов Иван – ошибка чтения», а не безымянным файлом.
         result['error'] = str(e) or 'Не удалось прочитать PDF'
-        result['student'] = _identify_student(result['text_by_page'],
-                                              result['filename'])
+        if not administrative:
+            result['student'] = _identify_student(result['text_by_page'],
+                                                  result['filename'])
         return result
 
     result['images'] = _image_worker.submit(_extract_images, pdf_path).result()
-    result['student'] = _identify_student(result['text_by_page'],
-                                          result['filename'])
+    if not administrative:
+        result['student'] = _identify_student(result['text_by_page'],
+                                              result['filename'])
     return result
 
 

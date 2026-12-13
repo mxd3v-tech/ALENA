@@ -526,6 +526,11 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: var(--b
 .check input { margin: 3px 0 0; accent-color: var(--brand); width: 15px; height: 15px; flex: none; }
 input[type="range"] { width: 100%; accent-color: var(--brand); }
 .gost-cols { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: var(--space-1) var(--space-5); }
+#upload-form .section-head, [data-standard] .section-head { flex-wrap: wrap; }
+[data-standard] .eyebrow { margin-bottom: var(--space-2); }
+[data-standard] .crit-list + .eyebrow { margin-top: var(--space-4); }
+#ord-settings, #ord-settings .check { margin-top: var(--space-3); }
+[data-standard] .crit .check { overflow-wrap: anywhere; }
 
 /* Критерий с весом: поле веса появляется, когда список переведён в режим
    взвешивания, и тогда строки идут в одну колонку – иначе не помещаются. */

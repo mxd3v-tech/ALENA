@@ -191,8 +191,12 @@
 
   /* ── Веса критериев (страницы «Новая проверка» и «Настройки») ── */
 
-  function recalcWeights() {
-    const rows = $$('.crit');
+  // Скрытые критерии сохраняют настройки при смене стандарта или вида документа.
+  const activeInputs = (selector, root = document) =>
+    $$(selector, root).filter(el => !el.closest('[hidden]'));
+
+  function recalcStandardWeights(panel) {
+    const rows = activeInputs('.w-in', panel).map(input => input.closest('.crit'));
     if (!rows.length) return;
     const val = r => {
       const n = parseInt(r.querySelector('.w-in').value, 10);
@@ -212,16 +216,24 @@
     });
   }
 
-  window.alenaRecalcWeights = recalcWeights;
+  function recalcWeights() {
+    activeInputs('[data-standard]').forEach(recalcStandardWeights);
+  }
 
   if ($('.crit')) {
     $$('.w-in').forEach(i => i.addEventListener('input', recalcWeights));
-    $$('.crit input[type="checkbox"]').forEach(c => c.addEventListener('change', recalcWeights));
-    const equal = $('#w-equal');
-    if (equal) equal.onclick = () => {
-      $$('.w-in').forEach(i => { i.value = 100; });
+    $$('.gost-def,.ord-def').forEach(c => c.addEventListener('change', recalcWeights));
+    $$('[data-standard] [data-select]').forEach(button => button.onclick = () => {
+      $$('input[type="checkbox"]', button.closest('[data-standard]')).forEach(input => {
+        input.checked = button.dataset.select === 'all';
+      });
       recalcWeights();
-    };
+    });
+    $$('#w-equal,[data-equal]').forEach(button => button.onclick = () => {
+      activeInputs('.w-in', button.closest('[data-standard]') || document)
+        .forEach(i => { i.value = 100; });
+      recalcWeights();
+    });
     recalcWeights();
   }
 
@@ -236,6 +248,9 @@
   const chip = (tone, text) => `<span class="chip ${tone}">${ICON[tone]}${esc(text)}</span>`;
   const gostTone = v => v == null ? 'idle' : v >= 85 ? 'ok' : v >= 70 ? 'warn' : 'crit';
   const gostScore = v => v == null ? '–' : v + '%';
+  const ORD_STANDARD = '7.0.97-2025';
+  const standardName = code => code === ORD_STANDARD ? 'ГОСТ Р 7.0.97-2025' : 'ГОСТ 7.32-2017';
+  const standardLabel = j => j.standard_label || standardName(j.standard);
   const plagTone = (v, threshold, flagged = v >= threshold) =>
     flagged ? 'crit' : threshold > 0 && v >= threshold * 0.6 ? 'warn' : 'ok';
   const toneVar = t => `var(--${t})`;
@@ -295,6 +310,9 @@
       || (st.fails || []).map(c => ({ code: c, text: FLAW_TEXT[c] || c, details: '' }));
     const lines = flaws.map(f =>
       details && f.details ? `${f.text} (${f.details})` : f.text);
+    for (const r of st.recommendations || []) {
+      lines.push(`${r.text} (без оценки${details && r.details ? ', ' + r.details : ''})`);
+    }
     // Та же строка, что и в checker/grading.py: отзыв должен совпадать с тем,
     // что напечатано в HTML-отчёте.
     if (st.no_text) {
@@ -303,6 +321,8 @@
         : 'Текст из файла не извлекается в достаточном объёме. '
           + 'Проверьте текст и оформление вручную. '
           + 'Извлечённые изображения участвуют в сравнении.');
+    } else if (st.short_text && thr != null) {
+      lines.push('Текста недостаточно для сравнения на заимствования.');
     }
     if (st.plag != null && thr != null && (st.plag_flagged ?? (st.plag >= thr))) {
       lines.push(`Совпадение с другой работой – ${st.plag}% (допустимый порог ${thr}%)`);
@@ -314,8 +334,10 @@
     const lines = feedbackLines(st, thr, details);
     let head = st.fio || 'Работа';
     if (st.group) head += `, ${st.group}`;
+    const title = st.short_text || st.recommendations?.length ? 'Результаты проверки' : 'Замечания по оформлению:';
     const body = lines.length
-      ? 'Замечания по оформлению:\n' + lines.map(l => '• ' + l).join('\n')
+      ? title + '\n' + lines.map(l => '• ' + l).join('\n')
+      : st.advisory_only ? 'Проверены только рекомендации. Оценка не выставляется.'
       : st.gost === null ? 'ГОСТ не проверялся.' : 'Замечаний по оформлению нет.';
     const g = st.no_text ? {} : (st.grade || {});
     let tail = '';
@@ -456,9 +478,11 @@
       const qd = q.replace(/[/-]/g, '.');
       return list.filter(j =>
         j.id.includes(q) ||
+        standardLabel(j).toLowerCase().includes(q) ||
         batchGroups(j.summary || {}).some(group => group.toLowerCase().includes(q)) ||
         stampForms(j.created_at).some(f => f.includes(qd)) ||
-        ((j.summary && j.summary.students) || []).some(s => s.fio.toLowerCase().includes(q)));
+        (j.summary?.students || []).some(s =>
+          (s.fio || '').toLowerCase().includes(q) || (s.filename || '').toLowerCase().includes(q)));
     };
 
     let lastRequest = 0;
@@ -520,10 +544,10 @@
           <button class="job" data-job="${esc(j.id)}" style="--tone:${toneVar(tone)}" aria-selected="${j.id === selected}">
             <span class="job-top">
               <span class="job-id mono">${jobLabel(j.id)}</span>
-              <span class="job-group">${esc(batchGroups(s).join(', ') || '–')}</span>
+              <span class="job-group">${esc(batchGroups(s).join(', ') || standardLabel(j))}</span>
             </span>
             <span class="job-meta">
-              <span class="mono">${j.total || 0}</span> файлов
+              <span class="mono">${j.total || 0}</span> ${plural(j.total || 0, ['файл', 'файла', 'файлов'])}
               ${j.mode === 'gost_only' ? '· Только ГОСТ'
                 : j.status === 'done' ? `· ГОСТ <span class="mono">${gostScore(s.gost)}</span>` : ''}
               <span style="margin-left:auto;">${right}</span>
@@ -569,6 +593,7 @@
       const pane = $('#detail-pane');
       if (!j) { pane.innerHTML = '<div class="empty">Выберите проверку.</div>'; return; }
       const s = j.summary || {};
+      const ord = j.standard === ORD_STANDARD;
       const compare = j.mode !== 'gost_only';
       const thr = compare ? (s.threshold ?? j.threshold ?? 60) : null;
       const ownsJob = j.owner === login;
@@ -577,24 +602,26 @@
       const head = `
         <div class="detail-head">
           <div class="detail-title">
-            <h2>${esc(batchGroups(s).join(', ') || 'Проверка')}</h2>
+            <h2>${esc(ord ? standardLabel(j) : batchGroups(s).join(', ') || 'Проверка')}</h2>
             <span class="mono">${jobLabel(j.id)}</span>
             ${j.status === 'done' ? chip('ok', 'Готово')
               : j.status === 'processing' ? chip('idle', 'Выполняется')
               : j.status === 'cancelled' ? chip('idle', 'Прервана') : chip('crit', 'Ошибка')}
           </div>
           <div class="detail-facts">
-            <span><b class="mono">${j.total || 0}</b> отчётов</span>
+            <span><b class="mono">${j.total || 0}</b> ${plural(j.total || 0, ord
+              ? ['документ', 'документа', 'документов'] : ['отчёт', 'отчёта', 'отчётов'])}</span>
             <span><b class="mono">${esc(j.created_at || '')}</b></span>
             ${j.owner_fio ? `<span>Преподаватель: <b>${esc(j.owner_fio)}</b></span>` : ''}
             <span>${compare ? 'Заимствования и ГОСТ' : 'Только ГОСТ'}</span>
+            ${ord ? `<span>${j.save_memory ? 'С сохранением в базе' : 'Без записи в базу заимствований'}</span>` : ''}
             ${compare ? `<span>Порог: <b class="mono">${thr}%</b></span>` : ''}
           </div>
           <div class="detail-actions">
             ${j.status === 'done' ? `
               <a class="btn primary" href="/report/${esc(j.id)}" target="_blank" rel="noopener">Открыть отчёт</a>
               <a class="btn" href="/export/${esc(j.id)}">Скачать PDF</a>
-              <button class="btn" id="fb-all">Отзывы студентам</button>` : ''}
+              <button class="btn" id="fb-all">${ord ? 'Отзывы по документам' : 'Отзывы студентам'}</button>` : ''}
             ${j.status === 'processing' && ownsJob
               ? `<button class="btn danger" data-stop="${esc(j.id)}">Прервать проверку</button>` : ''}
             ${mayDeleteJob ? `<button class="btn danger" data-del="${esc(j.id)}"
@@ -643,6 +670,13 @@
       }
 
       const gt = gostTone(s.gost), pt = s.plag == null ? 'idle' : plagTone(s.plag, thr, s.plag_flagged);
+      const works = s.students || [];
+      const advisoryOnly = works.some(st => st.advisory_only);
+      const withIssues = works.filter(st => st.error || st.no_text || st.fails.length).length;
+      const withAdvice = works.filter(st => st.recommendations?.length).length;
+      const gostStatus = gt === 'idle' ? (advisoryOnly ? 'Без оценки' : 'ГОСТ не проверялся')
+        : ord ? (withIssues ? 'Есть замечания' : withAdvice ? 'Есть рекомендации' : 'В норме')
+        : gt === 'ok' ? 'В норме' : gt === 'warn' ? 'Есть замечания' : 'Много нарушений';
       const mark = s.grade == null ? null : s.grade;
       const mt = mark == null ? 'idle' : gostTone(mark);
       const markMeter = mark == null ? '' : `
@@ -651,18 +685,18 @@
               <span class="meter-val" style="color:${toneVar(mt)}">${mark}%</span></div>
             <div class="track"><div class="fill" style="width:${mark}%;--tone:${toneVar(mt)}"></div></div>
             <div class="meter-note">${s.grade_score != null
-                ? `${s.grade_score} из ${s.scale} · среднее по группе`
-                : 'Среднее по группе'}
+                ? `${s.grade_score} из ${s.scale} · среднее по проверке`
+                : 'Среднее по проверке'}
               ${s.weighted ? chip('warn', 'Веса изменены') : chip('ok', 'Веса равные')}</div>
           </div>`;
       const meters = `
         <div class="meters">
           <div>
-            <div class="meter-top"><span class="meter-label">Соответствие ГОСТ 7.32-2017</span>
+            <div class="meter-top"><span class="meter-label">Соответствие ${standardName(j.standard)}</span>
               <span class="meter-val" style="color:${toneVar(gt)}">${gostScore(s.gost)}</span></div>
             <div class="track"><div class="fill" style="width:${s.gost || 0}%;--tone:${toneVar(gt)}"></div></div>
             <div class="meter-note">Средняя доля пройденных критериев
-              ${chip(gt, gt === 'idle' ? 'ГОСТ не проверялся' : gt === 'ok' ? 'В норме' : gt === 'warn' ? 'Есть замечания' : 'Много нарушений')}</div>
+              ${chip(gt, gostStatus)}</div>
           </div>
           ${markMeter}
           ${compare ? `<div>
@@ -675,10 +709,11 @@
           </div>` : ''}
         </div>`;
 
-      const students = (s.students || []).map((st, i) => {
+      const students = works.map((st, i) => {
         const fb = `<td class="act"><button class="btn sm" data-fb="${i}">Отзыв</button></td>`;
+        const name = esc(ord ? st.filename || st.fio : st.fio);
         if (st.error) {
-          return `<tr><td>${esc(st.fio)}</td><td class="num">–</td><td class="num">–</td>
+          return `<tr><td>${name}</td><td class="num">–</td><td class="num">–</td>
             ${compare ? '<td class="num">–</td>' : ''}
             <td><span class="code">не обработан: ${esc(st.error)}</span></td>${fb}</tr>`;
         }
@@ -690,17 +725,21 @@
           ? `<td class="num" title="Недостаточно текста для сравнения">–</td>`
           : `<td class="num" style="color:${toneVar(plagTone(st.plag, thr, st.plag_flagged))}">${st.plag}%</td>`;
         return `<tr>
-          <td>${esc(st.fio)}${st.group ? `<br><span class="sub mono">${esc(st.group)}</span>` : ''}</td>
+          <td>${name}${st.group ? `<br><span class="sub mono">${esc(st.group)}</span>` : ''}</td>
           <td class="num" style="color:${toneVar(a)}">${gostScore(st.gost)}</td>
           <td class="num" style="color:${toneVar(mt2)}"><b>${g.pct == null ? '–' : g.pct + '%'}</b>
             ${g.score != null ? `<br><span class="sub mono">${g.score} из ${g.scale}</span>` : ''}</td>
           ${compare ? plagCell : ''}
           <td>${st.no_text
             ? '<span class="code">недостаточно текста – проверить вручную</span> '
-            : ''}${st.fails.length
+            : st.fails.length
             ? '<span class="sub">не пройдено:</span> ' + st.fails.map(c => `<span class="code">${esc(c)}</span>`).join(' ')
+            : st.advisory_only ? '<span class="sub">Только рекомендации</span>'
             : st.gost == null ? '<span class="sub">ГОСТ не проверялся</span>'
-            : '<span class="code pass">все критерии пройдены</span>'}</td>
+            : `<span class="code pass">${ord ? 'все оцениваемые критерии пройдены' : 'все критерии пройдены'}</span>`}
+            ${st.recommendations?.length ? `<br><span class="sub">Проверить вручную —
+              ${st.recommendations.map(r => `<span class="mono" title="${esc(r.text)}">${esc(r.code)}</span>`).join(', ')}</span>` : ''}
+            ${compare && st.short_text ? '<br><span class="sub">Мало текста для сравнения</span>' : ''}</td>
           ${fb}
         </tr>`;
       }).join('');
@@ -736,18 +775,20 @@
           : '<div class="empty">Совпадений, достигших порога, не найдено.</div>';
 
       const fails = (s.fail_counts || []);
-      const withIssues = (s.students || []).filter(st => st.error || st.no_text || st.fails.length).length;
+      const workCount = plural(works.length, ord ? ['файл', 'файла', 'файлов'] : ['работа', 'работы', 'работ']);
       pane.innerHTML = head + meters + `
         <div class="fold">
           <button class="fold-head" type="button" id="students-fold" aria-expanded="${foldOpen}">
             <span class="fold-arrow">▸</span>
-            <span>Отчёты студентов</span>
+            <span>${ord ? 'Документы' : 'Отчёты студентов'}</span>
             <span class="spacer"></span>
-            <span class="eyebrow">${(s.students || []).length} работ${withIssues ? ` · ${withIssues} с замечаниями` : s.gost == null ? '' : ' · без замечаний'}</span>
+            <span class="eyebrow">${works.length} ${workCount}${withIssues
+              ? ` · ${withIssues} с замечаниями` : s.gost == null || withAdvice ? '' : ' · без замечаний'}${withAdvice
+              ? ` · ${withAdvice} с рекомендациями` : ''}</span>
           </button>
           <div class="fold-body"><div>
             <div class="tbl-wrap"><table>
-              <thead><tr><th>Студент</th><th class="num">ГОСТ</th><th class="num">Оценка</th>
+              <thead><tr><th>${ord ? 'Файл' : 'Студент'}</th><th class="num">ГОСТ</th><th class="num">Оценка</th>
                 ${compare ? '<th class="num">Заимств.</th>' : ''}<th>Замечания</th><th></th></tr></thead>
               <tbody>${students || `<tr><td colspan="${compare ? 6 : 5}" class="empty">Нет данных.</td></tr>`}</tbody>
             </table></div>
@@ -799,8 +840,8 @@
         : feedbackText(target, thr, det);
 
       confirmAction({
-        title: many ? 'Отзывы по всей пачке' : 'Отзыв для портала',
-        sub: many ? `${target.length} работ, подряд одним текстом`
+        title: many ? 'Отзывы по всей пачке' : 'Отзыв по файлу',
+        sub: many ? `${target.length} ${plural(target.length, ['файл', 'файла', 'файлов'])}, подряд одним текстом`
                   : (target.fio || '') + (target.group ? ` · ${target.group}` : ''),
         body: `
           <label class="check" style="margin-bottom:10px;">
@@ -855,7 +896,8 @@
       if (!b || b.disabled) return;
       b.onclick = () => confirmAction({
         title: 'Удалить проверку?',
-        sub: 'Отчёт и запись в истории будут удалены. Отпечатки студентов останутся в базе – их удаляют отдельно.',
+        sub: 'Отчёт и запись в истории будут удалены.' + (records[b.dataset.del]?.save_memory === false
+          ? '' : ' Сохранённые отпечатки останутся в базе – их удаляют отдельно.'),
         body: `<p style="margin:0;font-size:13px;">Проверка <b class="mono">${jobLabel(b.dataset.del)}</b></p>`,
         okText: 'Удалить', danger: true,
         onOk: async () => {
@@ -911,6 +953,10 @@
     const thr = $('#threshold');
     const modes = $$('input[name="mode"]');
     const selectedMode = () => modes.find(input => input.checked).value;
+    const standard = $('#standard');
+    const documentType = $('#document-type');
+    const isOrd = () => standard.value === ORD_STANDARD;
+    const selectedCriteria = () => activeInputs('.gost-cb:checked');
 
     const mb = bytes => (bytes / 1048576).toFixed(1);
     const limitMb = parseInt(uploadForm.dataset.maxMb || '0', 10);
@@ -925,7 +971,7 @@
 
     let readingFolders = 0;
     const updateStart = () => {
-      const needsCriterion = selectedMode() === 'gost_only' && !$('.gost-cb:checked');
+      const needsCriterion = selectedMode() === 'gost_only' && !selectedCriteria().length;
       $('#gost-required').hidden = !needsCriterion;
       startBtn.disabled = locked || readingFolders > 0 || !picked.length || overLimit || needsCriterion;
     };
@@ -1038,15 +1084,32 @@
     if (thr) thr.oninput = () => { $('#thr-val').textContent = thr.value + '%'; };
 
     const countGost = () => {
-      const n = $$('.gost-cb:checked').length;
-      $('#gost-count').textContent = `${n} из ${$$('.gost-cb').length}`;
+      const n = selectedCriteria().length;
+      $('#gost-count').textContent = `${n} из ${activeInputs('.gost-cb').length}`;
       recalcWeights();
       updateStart();
     };
     $$('.gost-cb').forEach(cb => cb.onchange = countGost);
-    $('#gost-all').onclick = () => { $$('.gost-cb').forEach(c => c.checked = true); countGost(); };
-    $('#gost-none').onclick = () => { $$('.gost-cb').forEach(c => c.checked = false); countGost(); };
-    countGost();
+    $('#gost-all').onclick = () => { activeInputs('.gost-cb').forEach(c => c.checked = true); countGost(); };
+    $('#gost-none').onclick = () => { activeInputs('.gost-cb').forEach(c => c.checked = false); countGost(); };
+
+    const updateStandard = () => {
+      $('#ord-settings').hidden = !isOrd();
+      $('#archive-hint').hidden = isOrd();
+      $('#criteria-title').textContent = 'Критерии ' + standardName(standard.value);
+      $('#criteria-status').hidden = !isOrd();
+      $$('[data-standard]').forEach(section => { section.hidden = section.dataset.standard !== standard.value; });
+      $$('[data-document-types]').forEach(row => {
+        row.hidden = !row.dataset.documentTypes.split(' ').includes(documentType.value);
+      });
+      // Не позволяем валидации скрытых полей заблокировать отправку другой формы.
+      $$('.gost-cb,.w-in,#ord-settings input,#ord-settings select').forEach(el => {
+        el.disabled = locked || !!el.closest('[hidden]');
+      });
+      countGost();
+    };
+    standard.onchange = documentType.onchange = updateStandard;
+    updateStandard();
 
     /* Веса скрыты, пока преподаватель их не открыл: обычный запуск – это
        три клика, а не настройка формулы. */
@@ -1064,12 +1127,13 @@
        ушли на сервер вместе с файлами, и сдвинутый ползунок или снятая галочка
        на идущую проверку не влияют – а выглядит так, будто влияют. Кнопку
        «Прервать» и показ весов не трогаем: смотреть и останавливать можно. */
-    const LOCKABLE = '#file-input,#folder-input,#choose-folder,input[name="mode"],.gost-cb,.w-in,'
+    const LOCKABLE = '#file-input,#folder-input,#choose-folder,input[name="mode"],#standard,'
       + '#grade-scale,#gost-all,#gost-none,#w-equal';
 
     const setLocked = on => {
       locked = on;
       $$(LOCKABLE).forEach(el => { el.disabled = on; });
+      updateStandard();
       updateMode();
       zone.classList.toggle('off', on);
       uploadForm.classList.toggle('locked', on);
@@ -1234,6 +1298,8 @@
       const finish = j => {
         watched = null;
         if (redirect) { window.location.href = '/?job=' + encodeURIComponent(jobId); return; }
+        // Согласие на сохранение прошлой партии не переносим на новую.
+        $('#save-memory').checked = false;
         setLocked(false);
         runHint.hidden = true;
         cancelBtn.hidden = true;
@@ -1292,6 +1358,12 @@
       }
       if (!list.length || watched || locked) return;
       modes.forEach(input => { input.checked = input.value === (list[0].mode || 'full'); });
+      standard.value = list[0].standard || '7.32-2017';
+      if (isOrd()) {
+        documentType.value = list[0].document_type || 'generic';
+        $('#long-term').checked = !!list[0].long_term;
+        $('#save-memory').checked = !!list[0].save_memory;
+      }
       showRun(list[0]);
       watch(list[0].job_id, false);
     };
@@ -1324,7 +1396,7 @@
       e.preventDefault();
       if (locked || readingFolders) return;
       const files = picked.slice();
-      if (!files.length) { toast('Сначала выберите отчёты'); return; }
+      if (!files.length) { toast('Сначала выберите документы'); return; }
       if (overLimit) {
         const totalMb = files.reduce((s, f) => s + f.size, 0) / 1048576;
         toast(`Выбрано ${totalMb.toFixed(0)} МБ – больше допустимых ${limitMb} МБ`);
@@ -1333,17 +1405,24 @@
 
       const data = new FormData();
       const mode = selectedMode();
-      if (mode === 'gost_only' && !$('.gost-cb:checked')) {
+      const criteria = selectedCriteria();
+      if (mode === 'gost_only' && !criteria.length) {
         toast('Выберите хотя бы один критерий ГОСТ.');
         return;
       }
       data.append('mode', mode);
+      data.append('standard', standard.value);
+      if (isOrd()) {
+        data.append('document_type', documentType.value);
+        data.append('long_term', $('#long-term').checked ? '1' : '0');
+        data.append('save_memory', $('#save-memory').checked ? '1' : '0');
+      }
       if (mode === 'full') {
         data.append('threshold', (thr.value / 100).toFixed(2));
         data.append('use_memory', $('#use-memory').checked ? '1' : '0');
       }
-      data.append('gost', $$('.gost-cb:checked').map(c => c.value).join(','));
-      data.append('weights', $$('.w-in').map(i => `${i.dataset.code}:${i.value || 0}`).join(','));
+      data.append('gost', criteria.map(c => c.value).join(','));
+      data.append('weights', activeInputs('.w-in').map(i => `${i.dataset.code}:${i.value || 0}`).join(','));
       const scale = $('#grade-scale');
       if (scale) data.append('scale', scale.value);
 

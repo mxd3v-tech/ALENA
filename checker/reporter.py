@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from datetime import datetime
 
-from . import branding, grading
+from . import branding, gost, gost_7097, grading
 from .memory_store import valid_preview
 
 
@@ -180,12 +180,24 @@ def _plural(n: int, one: str, few: str, many: str) -> str:
     return many
 
 
+def _standard_label(report: dict) -> str:
+    if report.get('standard_label'):
+        return report['standard_label']
+    if report.get('standard') == gost_7097.STANDARD:
+        return gost_7097.STANDARD_LABEL
+    return f'ГОСТ {gost.STANDARD}'
+
+
 def _page_title(reports: list, now: str) -> str:
     """
     Заголовок вкладки. Одно только время не помогало: у преподавателя открыт
     десяток отчётов, и различать их надо по группе и объёму партии.
     """
     n = len(reports)
+    if reports and reports[0].get('standard') == gost_7097.STANDARD:
+        return ' · '.join([branding.APP_TITLE, _standard_label(reports[0]),
+                           f'{n} {_plural(n, "документ", "документа", "документов")}',
+                           now.split()[0]])
     groups = {g for r in reports if (g := (r.get('student') or {}).get('group', '').strip())}
 
     parts = [branding.APP_TITLE]
@@ -227,6 +239,8 @@ def _display_name(report: dict) -> str:
     # Fallback: use stored filename or derive from path
     fname = report.get('filename', '')
     if fname:
+        if report.get('standard') == gost_7097.STANDARD:
+            return fname[:60]
         return Path(fname).stem[:60]
     path = report.get('path', '')
     if path.startswith('memory://'):
@@ -267,8 +281,9 @@ def _anchor(report: dict, anchors: dict) -> str:
 
 
 def _gost_score(gost_results: list) -> tuple:
-    passed = sum(1 for c in gost_results if c['passed'])
-    return passed, len(gost_results)
+    scored = grading.scored_results(gost_results)
+    passed = sum(1 for c in scored if c['passed'])
+    return passed, len(scored)
 
 
 def _max_sim(path: str, matrix: dict) -> tuple:
@@ -536,7 +551,7 @@ def _render_gost_table(gost_results: list) -> str:
     for c in gost_results:
         if c['passed']:
             icon = '<span class="check-pass" title="соответствует">&#9679;</span>'
-        elif c['severity'] == 'warning':
+        elif c.get('advisory') or c.get('severity') == 'warning':
             icon = '<span class="check-warn" title="проверьте вручную">&#9650;</span>'
         else:
             icon = '<span class="check-fail" title="нарушение">&#215;</span>'
@@ -558,6 +573,11 @@ NO_TEXT_NOTE = (
     '<span class="badge badge-blue">НЕДОСТАТОЧНО ТЕКСТА</span> '
     'Проверьте текст и оформление вручную. Извлечённые изображения '
     'участвуют в сравнении.</div>')
+
+SHORT_TEXT_NOTE = (
+    '<div class="plagiarism-alert" style="background:var(--info-soft);border-color:var(--info);">'
+    'Документ слишком короткий для сравнения текста. '
+    'Извлечённые изображения участвуют в сравнении.</div>')
 
 
 def _render_text_plag_for_report(path: str, text_plagiarism: dict, threshold: float,
@@ -723,22 +743,18 @@ def _render_img_plag_for_report(path: str, image_plagiarism: dict,
             + ''.join(items))
 
 
-def _render_feedback(report: dict, gost_results: list, plag_pct, has_text_plag: bool,
+def _render_feedback(report: dict, plag_pct, has_text_plag: bool,
                      threshold: float | None, weights: dict, scale: int,
                      no_text: bool = False) -> str:
     """Рекомендуемая оценка и готовый к копированию отзыв для одной работы."""
-    mark = None if no_text else grading.grade(gost_results, weights, scale)
     student = {
+        **grading.assessment(report, no_text, threshold is not None, weights, scale),
         'fio':     _display_name(report),
         'group':   (report.get('student') or {}).get('group', ''),
-        'flaws':   grading.flaws(gost_results),
         'plag':    None if no_text else plag_pct,
         'plag_flagged': has_text_plag,
-        'no_text': no_text,
-        'grade':   mark,
     }
-    if not gost_results:
-        student['gost'] = None
+    mark = student['grade']
     thr_pct = grading.as_percent(threshold) if threshold is not None else None
     lines = grading.feedback_lines(student, thr_pct)
     plain = grading.feedback_text(student, thr_pct)
@@ -758,14 +774,16 @@ def _render_feedback(report: dict, gost_results: list, plag_pct, has_text_plag: 
     if lines:
         items = ''.join(f'<li>{_esc(l)}</li>' for l in lines)
         body = f'<ul class="flaw-list">{items}</ul>'
-    elif not gost_results:
+    elif student.get('advisory_only'):
+        body = '<p>Проверены только рекомендации. Оценка не выставляется.</p>'
+    elif student['gost'] is None:
         body = '<p>ГОСТ не проверялся.</p>'
     else:
         body = ('<p style="color:var(--success);font-size:var(--text-14);margin:0;">'
                 'Замечаний по оформлению нет.</p>')
 
     costly = ''
-    if mark is not None and mark['lost']:
+    if mark is not None and mark['lost'] and report.get('standard') != gost_7097.STANDARD:
         top = mark['lost'][0]
         costly = (f'<p class="flaw-note">Дороже всего обошлось: '
                   f'{_esc(top["name"])} – минус {top["weight"]:g}%.</p>')
@@ -788,8 +806,11 @@ def _render_card(report: dict, text_plagiarism: dict, image_plagiarism: dict,
                  weights: dict = None, scale: int = grading.DEFAULT_SCALE) -> str:
     path = report['path']
     gost_results = grading.applicable_results(report, no_text)
+    recommendations = [c for c in gost_results if c.get('advisory')]
+    unreadable = report.get('format_unreadable', no_text)
+    administrative = report.get('standard') == gost_7097.STANDARD
     passed, total = _gost_score(gost_results)
-    score_pct = int(passed / total * 100) if total else 0
+    score_pct = (round if administrative else int)(passed / total * 100) if total else 0
 
     matrix = text_plagiarism.get('matrix', {})
     max_sim, other = _max_sim(path, matrix)
@@ -805,15 +826,21 @@ def _render_card(report: dict, text_plagiarism: dict, image_plagiarism: dict,
     if has_text_plag or has_img_plag:
         badge = '<span class="badge badge-red">Заимствование</span>'
         header_border = 'border-left:4px solid var(--danger);'
-    elif no_text:
+    elif unreadable:
         badge = '<span class="badge badge-blue">Недостаточно текста</span>'
         header_border = 'border-left:4px solid var(--info);'
-    elif total and passed < total * 0.7:
+    elif total and passed < total * (1 if administrative else 0.7):
         badge = '<span class="badge badge-amber">Нарушения ГОСТ</span>'
         header_border = 'border-left:4px solid var(--attention);'
+    elif not total and gost_results:
+        badge = '<span class="badge badge-blue">Без оценки</span>'
+        header_border = 'border-left:4px solid var(--info);'
     elif not total:
         # Критерии сняты все до единого – сказать «OK» не о чем.
         badge = '<span class="badge badge-blue">ГОСТ не проверялся</span>'
+        header_border = 'border-left:4px solid var(--info);'
+    elif any(not c['passed'] for c in recommendations):
+        badge = '<span class="badge badge-blue">Есть рекомендации</span>'
         header_border = 'border-left:4px solid var(--info);'
     else:
         badge = '<span class="badge badge-green">OK</span>'
@@ -830,7 +857,7 @@ def _render_card(report: dict, text_plagiarism: dict, image_plagiarism: dict,
     meta = ' &nbsp;|&nbsp; '.join(meta_parts)
 
     scan_warn = ''
-    if report.get('is_scanned'):
+    if report.get('is_scanned') and (not administrative or unreadable):
         scan_warn = ('<div class="badge badge-amber" style="margin-bottom:var(--space-3);">'
                      '⚠ На страницах мало текста. Возможно, это скан</div>')
 
@@ -850,14 +877,21 @@ def _render_card(report: dict, text_plagiarism: dict, image_plagiarism: dict,
   </div>
 </div>'''
 
-    gost_table = _render_gost_table(gost_results) if total else ''
+    gost_table = _render_gost_table(grading.scored_results(gost_results)) if total else ''
+    if recommendations:
+        gost_table += ('<h3 style="margin-top:var(--space-4);">Рекомендации и ручная проверка</h3>'
+                       '<p class="subtitle">Эти критерии не влияют на оценку и долю соответствия ГОСТ.</p>'
+                       + _render_gost_table(recommendations))
+    gost_status = f'{passed}/{total}' if total else ('без оценки' if recommendations else 'не проверялся')
     similarity_label = ''
     comparisons = ''
     if compare:
         similarity_label = ' &nbsp;|&nbsp; Схожесть: ' + ('–' if no_text else f'{plag_pct}%')
-        text_plag = (NO_TEXT_NOTE if no_text else
-                     _render_text_plag_for_report(path, text_plagiarism, threshold,
-                                                  report_by_path, anchors))
+        if no_text:
+            text_plag = NO_TEXT_NOTE if unreadable else SHORT_TEXT_NOTE
+        else:
+            text_plag = _render_text_plag_for_report(path, text_plagiarism, threshold,
+                                                     report_by_path, anchors)
         img_plag = _render_img_plag_for_report(path, image_plagiarism, report_by_path)
         comparisons = f'''
       <div>
@@ -875,7 +909,7 @@ def _render_card(report: dict, text_plagiarism: dict, image_plagiarism: dict,
     <span style="font-size:var(--text-16);font-weight:600;flex:1;">{_esc(_display_name(report))}</span>
     {badge}
     <span style="font-size:var(--text-13);color:var(--muted);white-space:nowrap;">
-      ГОСТ: {f'{passed}/{total}' if total else 'не проверялся'}{similarity_label}
+      ГОСТ: {gost_status}{similarity_label}
     </span>
     <span class="toggle-arrow">▼</span>
   </div>
@@ -884,18 +918,18 @@ def _render_card(report: dict, text_plagiarism: dict, image_plagiarism: dict,
     {f'<p style="color:var(--muted);font-size:var(--text-13);margin-bottom:var(--space-2);">{meta}</p>' if meta else ''}
     <p style="font-size:var(--text-12);color:var(--muted-soft);margin-bottom:var(--space-4);">📄 {fname_disp}</p>
 
-    {_render_feedback(report, gost_results, plag_pct, has_text_plag, threshold, weights, scale, no_text)}
+    {_render_feedback(report, plag_pct, has_text_plag, threshold, weights, scale, no_text)}
 
     <div{(' class="grid-2"' if compare else '')}>
       <!-- GOST -->
       <div>
-        <h3>ГОСТ 7.32-2017</h3>
+        <h3>{_esc(_standard_label(report))}</h3>
         <div class="score-bar" style="margin-bottom:var(--space-2);">
           <span style="font-size:var(--text-13);color:var(--muted);width:32px;">{f'{score_pct}%' if total else '–'}</span>
           <div class="score-track">
             <div class="score-fill" style="width:{score_pct}%;background:{score_color};"></div>
           </div>
-          <span style="font-size:var(--text-13);color:var(--muted);">{f'{passed}/{total}' if total else 'ГОСТ не проверялся'}</span>
+          <span style="font-size:var(--text-13);color:var(--muted);">{gost_status}</span>
         </div>
         {gost_table}
       </div>
@@ -925,6 +959,10 @@ def generate_html_report(reports: list, historical: list,
     """
     now      = datetime.now().strftime('%d.%m.%Y %H:%M')
     n        = len(reports)
+    sample = reports[0] if reports else {}
+    administrative = sample.get('standard') == gost_7097.STANDARD
+    tagline = 'Проверка оформления документов' if administrative else branding.APP_TAGLINE
+    files_label = 'Документов' if administrative else 'Отчётов'
     compare = threshold is not None
     thr_pct = grading.as_percent(threshold) if compare else None
     page_title = _page_title(reports, now)
@@ -1062,14 +1100,17 @@ def generate_html_report(reports: list, historical: list,
         if t:
             scored += 1
             gost_full += int(p == t)
-        if not t:
+        if not t and results:
+            gost_badge = '<span class="badge badge-blue">без оценки</span>'
+        elif not t:
             gost_badge = '<span class="badge badge-blue">не проверялся</span>'
         elif p == t:
             gost_badge = f'<span class="badge badge-green">{p}/{t}</span>'
         else:
             gost_badge = (f'<span class="badge '
                           f'{"badge-amber" if p >= t * 0.7 else "badge-red"}">{p}/{t}</span>')
-        mark = None if row_no_text else grading.grade(results, weights, scale)
+        unreadable = r.get('format_unreadable', row_no_text)
+        mark = None if unreadable else grading.grade(results, weights, scale)
         if mark is None:
             mark_badge = ('<span class="badge badge-blue" '
                           'title="Недостаточно текста для оценки оформления">–</span>')
@@ -1085,7 +1126,8 @@ def generate_html_report(reports: list, historical: list,
                 f'<span class="badge {"badge-amber" if mark_pct >= 60 else "badge-red"}">'
                 f'{mark_text}</span>'
             )
-        row_class = 'tr-red' if flagged else 'tr-amber' if row_no_text or p < t * 0.7 else 'tr-green'
+        warning = unreadable or p < t * (1 if administrative else 0.7)
+        row_class = 'tr-red' if flagged else 'tr-amber' if warning else 'tr-green'
         summary_rows.append(
             f'<tr class="{row_class}">'
             f'{student}'
@@ -1099,7 +1141,7 @@ def generate_html_report(reports: list, historical: list,
 <table class="summary-table">
   <thead>
     <tr>
-      <th>Студент</th>
+      <th>{'Документ' if administrative else 'Студент'}</th>
       {'<th>Макс. схожесть текста</th><th>Дубли изображений</th>' if compare else ''}
       <th>ГОСТ</th>
       <th>Оценка за оформление</th>
@@ -1342,6 +1384,14 @@ a:focus-visible { border-radius: 2px; }
 }
 .brand-logo { width: 54px; height: 54px; flex: none; border-radius: var(--radius); padding: var(--space-1); }
 .brand-head h1 { color: #fff; }
+.documents .brand-head > div { flex: 1 1 260px; }
+.documents .report-header, .documents .verdict-head { flex-wrap: wrap; }
+.documents .report-header > span:first-child { min-width: 12ch; overflow-wrap: anywhere; }
+.documents .report-body { overflow-wrap: anywhere; }
+@media screen and (max-width: 600px) {
+  .documents .report-header > span:first-child { min-width: 100%; }
+  .documents .summary-table td:first-child { min-width: 150px; overflow-wrap: anywhere; }
+}
 .brand-head .subtitle { color: var(--rail-muted); }
 .brand-acronym {
   list-style: none; margin: 0 0 0 auto; padding: 0 0 0 var(--space-4);
@@ -1612,6 +1662,22 @@ a:focus-visible { border-radius: 2px; }
   .summary-table th:nth-child(5), .summary-table td:nth-child(5) { width: 18%; }
   .summary-table .badge { white-space: normal; padding: 1px 5px; }
   .report-toolbar { border-bottom: 0; padding-bottom: 0; margin-bottom: 14px; }
+  /* Длинные пояснения к реквизитам в узкой колонке растягиваются на
+     несколько страниц. В PDF отдаём таблицам всю ширину листа. */
+  .documents .stat-card { flex-basis: 120px; }
+  .documents .report-body { padding: 14px 16px; }
+  .documents .report-card {
+    break-inside: auto;
+    --text-13: 11px; --text-14: 12px; --leading-base: 1.35;
+    line-height: var(--leading-base);
+  }
+  .documents .report-header { break-after: avoid; }
+  .documents .report-body > p { break-after: avoid; }
+  .documents .grid-2, .documents .grid-2 > div { display: block; width: auto; }
+  .documents .grid-2 > div:first-child { padding-right: 0; margin-bottom: 12px; }
+  .documents .checks-table tr { break-inside: avoid; }
+  .documents .checks-table td { padding: 3px 6px; }
+  .documents .screen-hint { display: none; }
 }
 
 /* Рекомендуемая оценка и готовый отзыв */
@@ -1645,14 +1711,14 @@ a:focus-visible { border-radius: 2px; }
 <script>{_THEME_SCRIPT}</script>
 <style>{css}</style>
 </head>
-<body>
+<body{' class="documents"' if administrative else ''}>
 <div class="container">
 
 <div class="brand-head">
   {logo_img}
   <div>
     <h1>{branding.APP_TITLE}</h1>
-    <p class="subtitle">{branding.APP_TAGLINE} · ГОСТ 7.32-2017</p>
+    <p class="subtitle">{tagline} · {_esc(_standard_label(sample))}</p>
     <p class="brand-team"><b>{branding.TEAM}</b></p>
   </div>
   <ul class="brand-acronym">{acronym}</ul>
@@ -1662,7 +1728,7 @@ a:focus-visible { border-radius: 2px; }
   <div>
     <p class="subtitle" style="margin:0;">
       Сформировано: {now} &nbsp;|&nbsp;
-      Отчётов: {n} &nbsp;|&nbsp;
+      {files_label}: {n} &nbsp;|&nbsp;
       {mode_label}
     </p>
   </div>
@@ -1678,12 +1744,12 @@ a:focus-visible { border-radius: 2px; }
 <div class="stats">
   <div class="stat-card c-blue">
     <div class="stat-num">{len(readable)}/{n}</div>
-    <div class="stat-lbl">Отчётов прочитано</div>
+    <div class="stat-lbl">{files_label} прочитано</div>
   </div>
   {comparison_stats}
   <div class="stat-card {'c-green' if scored and gost_full == scored else 'c-amber'}">
     <div class="stat-num">{f'{gost_full}/{scored}' if scored else '–'}</div>
-    <div class="stat-lbl">Без замечаний среди проверенных по ГОСТ</div>
+    <div class="stat-lbl">{'Без нарушений по оцениваемым критериям' if administrative else 'Без замечаний среди проверенных по ГОСТ'}</div>
   </div>{cross_card}
 </div>
 
@@ -1694,8 +1760,8 @@ a:focus-visible { border-radius: 2px; }
 
 {matrix_section}
 
-<h2 style="margin-bottom:var(--space-2);">Детальный анализ по каждому отчёту</h2>
-<p class="subtitle" style="margin-bottom:var(--space-3);">
+<h2 style="margin-bottom:var(--space-2);">Детальный анализ по каждому {'документу' if administrative else 'отчёту'}</h2>
+<p class="subtitle screen-hint" style="margin-bottom:var(--space-3);">
   Нажмите на карточку, чтобы раскрыть подробности.
 </p>
 {cards}

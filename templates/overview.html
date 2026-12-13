@@ -78,7 +78,8 @@
         {% for r in recent %}
         <tr>
           <td>{% if r.has_report %}<a class="mono" href="{{ url_for('report', job_id=r.job_id) }}" target="_blank" rel="noopener">#{{ r.job_id[:5] }}</a>{% else %}<span class="mono">#{{ r.job_id[:5] }}</span> <span class="sub">{{ {'processing': 'Выполняется', 'cancelled': 'Прервана', 'error': 'Ошибка'}.get(r.status, 'Отчёт недоступен') }}</span>{% endif %}</td>
-          <td>{{ 'Только ГОСТ' if r.mode == 'gost_only' else 'Заимствования и ГОСТ' }}</td>
+          <td>{{ 'Только ГОСТ' if r.mode == 'gost_only' else 'Заимствования и ГОСТ' }}<br>
+            <span class="sub">{{ r.standard_label or 'ГОСТ 7.32-2017' }}</span></td>
           <td>{{ r.summary.groups | join(', ') or '–' if r.summary else '–' }}</td>
           {% if can(user, 'see_all') %}<td>{{ r.owner_fio or '–' }}</td>{% endif %}
           <td class="num">{{ r.total or 0 }}</td>

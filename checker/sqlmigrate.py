@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from checker import accounts, db, job_store, jsonstore, memory_store, teams
+from checker import accounts, db, gost, gost_7097, job_store, jsonstore, memory_store, teams
 from checker.text_plagiarism import text_fingerprint
 
 TABLES = ('users', 'jobs', 'fingerprints', 'login_events', 'settings', 'teams')
@@ -301,9 +301,12 @@ def _check_summary(summary, compare):
             _require(isinstance(grade.get('lost', []), list) and
                      all(isinstance(row, dict) and type(row.get('weight')) in (int, float)
                          for row in grade.get('lost', [])), 'jobs.students.grade.lost')
-        flaws = student.get('flaws', [])
-        _require(isinstance(flaws, list) and all(isinstance(row, dict) for row in flaws),
-                 'jobs.students.flaws')
+        for field in ('flaws', 'recommendations'):
+            notes = student.get(field, [])
+            _require(isinstance(notes, list) and all(isinstance(row, dict) for row in notes),
+                     f'jobs.students.{field}')
+        for field in ('short_text', 'advisory_only'):
+            _require(field not in student or type(student[field]) is bool, f'jobs.students.{field}')
     for match in summary.get('matches', []):
         _require(match.get('pct') is None or _percentage(match['pct']), 'jobs.matches.pct')
         for field in ('pages', 'b_pages'):
@@ -330,6 +333,15 @@ def _validate(table, rec):
                      re.fullmatch('[0-9a-f]{64}', job['report_sha256']), 'jobs.report_sha256')
         mode = job.get('mode', 'full')
         _require(mode in ('full', 'gost_only'), 'jobs.mode')
+        standard = job.get('standard', gost.STANDARD)
+        _require(standard in (gost.STANDARD, gost_7097.STANDARD), 'jobs.standard')
+        _require(isinstance(job.get('standard_label', ''), str), 'jobs.standard_label')
+        if standard == gost_7097.STANDARD:
+            doc_type = job.get('document_type')
+            _require(isinstance(doc_type, str) and doc_type in gost_7097.DOCUMENT_TYPES,
+                     'jobs.document_type')
+        for field in ('save_memory', 'long_term'):
+            _require(field not in job or type(job[field]) is bool, f'jobs.{field}')
         for field in ('progress', 'total', 'done_files'):
             _require(field not in job or _integer(job[field]), f'jobs.{field}')
         for field, valid in (('text_pairs', _integer), ('img_pairs', _integer), ('threshold', _percentage)):
@@ -412,7 +424,7 @@ def _validate(table, rec):
         for field, (lo, hi) in bounds.items():
             if field in conf:
                 _require(lo <= conf[field] <= hi, f'settings.{field}')
-        _require(_strings(conf.get('default_gost', [])) and
+        _require(_strings(conf.get('default_gost', [])) and _strings(conf.get('default_ord', [])) and
                  all(_integer(v) and v <= 100 for v in conf.get('gost_weights', {}).values()),
                  'settings.gost')
     # PostgreSQL TEXT and JSONB cannot store NUL. Also reject non-finite JSON numbers.
