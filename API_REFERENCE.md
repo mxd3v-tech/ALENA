@@ -88,15 +88,48 @@ Send `multipart/form-data`. Repeat the `files` field for multiple files.
 | Field | Type | Behaviour |
 |---|---|---|
 | `files` | file(s) | Required. PDF, DOCX, ODT, DOC or ZIP. LibreOffice converts Office documents to PDF. Unsupported names and nested ZIP files are skipped. A document that fails to convert or open gets its own error in the completed job. |
-| `mode` | string | `full` (default) compares text and images and checks the selected criteria. `gost_only` skips both comparisons. Both modes save readable works to the archive. |
+| `mode` | string | `full` (default) compares text and images and checks the selected criteria. `gost_only` skips both comparisons. |
+| `standard` | string | One standard per batch. Use `7.32-2017` (default) for reports or `7.0.97-2025` for organizational and administrative documents (beta). |
+| `document_type` | string | For `7.0.97-2025` choose `generic` (default), `letter`, `order`, `protocol` (minutes), `act` or `certificate`. |
+| `long_term` | boolean | For `7.0.97-2025`, set to `1` for documents kept over ten years. Raises the minimum left margin from 20 to 30 mm. Defaults to `0`. Application retention is unchanged. |
 | `threshold` | float | Text similarity in `full`, from `0` to `1`. Finite values are clamped to this range. Missing, invalid and nonfinite values use `0.6`. The response expresses this as a percentage, e.g. `60`. |
-| `gost` | string | Comma-separated codes, e.g. `S1,S5A,F7`. Codes are case-insensitive. Unknown codes are ignored. Omit for all 22 (`S1`–`S9`, `S5A`, `F1`–`F12`). An empty selection disables GOST in `full` and is invalid in `gost_only`. |
-| `use_memory` | string | Defaults to `1`. In `full`, use `0`, `false`, `no` or `off` to compare only within the batch. This still saves new fingerprints. Ignored in `gost_only`. |
-| `weights` | string | Example `S2:50,F1:100`. Valid values are rounded and clamped to 0–100. If at least one valid entry is supplied, unlisted codes get 100. Otherwise the administrator's weights apply. If all selected weights are zero, the criteria count equally. |
+| `gost` | string | Comma-separated codes, e.g. `S1,S5A,F7` for reports or `D1,D6,D7` for business documents. Unknown and inapplicable codes are ignored. Omit for all applicable criteria. An empty selection disables GOST in `full` and is invalid in `gost_only`. |
+| `use_memory` | string | Defaults to `1`. In `full`, use `0`, `false`, `no` or `off` to compare only within the batch. Ignored in `gost_only`. |
+| `save_memory` | boolean | Store normalized text and image fingerprints with thumbnails for future comparisons. Defaults to `1` for `7.32-2017` and `0` for `7.0.97-2025`. Independent of `mode` and `use_memory`. The history entry and report are still stored when this is off. |
+| `weights` | string | Example `S2:50,F1:100` or `D1:50,D7:100`. Only scored codes applicable to the document type are accepted. Values are rounded and clamped to 0–100. If at least one valid entry is supplied, unlisted codes get 100. Otherwise the administrator's weights apply. If all selected weights are zero, the criteria count equally. |
 | `scale` | integer | 2–100. Omit to use the administrator's scale (initially 100). A scale of 100 displays percentages only. Invalid or out-of-range values fall back to 100. |
 
 The default threshold and criteria in **Настройки** prefill the web form.
 API clients that want those same values should send them explicitly.
+Boolean fields accept `1`, `true`, `yes`, `on` and `0`, `false`, `no`, `off`.
+
+Criterion codes are case-insensitive. Reports use `S1`–`S9`, `S5A` and
+`F1`–`F12`. The business document profile supports the following checks.
+
+| Code | Check | Scored |
+|---|---|---|
+| `D1` | Recognized date format and calendar validity | Yes |
+| `D2` | Document heading for `order`, `protocol`, `act`, `certificate` | Yes |
+| `D3` | Registration number | No |
+| `D4` | Signatory name or electronic signature notice | No |
+| `D5` | Addressee for `letter`, wording for `order` and `protocol` | No |
+| `D6` | A4 or A5 sheet dimensions. A6 requires manual review for `generic` documents. | Yes |
+| `D7` | Minimum margins estimated from visible text | Yes |
+| `D8` | Numbering and placement for multi-page documents | Yes |
+| `D9` | Recommended font sizes | No |
+| `D10` | Estimated first-line indent | No |
+| `D11` | Estimated line spacing | No |
+| `D12` | Estimated justification | No |
+
+This request checks a letter without comparing it or adding it to the archive.
+Set `AU_API_KEY` to an API key with permission to run checks.
+
+```bash
+BASE=http://localhost:5000/api/v1
+curl -fsS "$BASE/jobs" -H "X-API-Key: $AU_API_KEY" \
+  -F 'files=@letter.docx' -F 'mode=gost_only' \
+  -F 'standard=7.0.97-2025' -F 'document_type=letter' -F 'save_memory=0'
+```
 
 The entire multipart request must fit **600 MiB**, including form overhead.
 Accepted files must also fit `AU_MAX_UPLOAD_MB` (default 5120 MiB). The browser
@@ -121,7 +154,8 @@ A successful submission returns `201 Created`.
 New jobs use five lowercase hexadecimal characters for `job_id`. Use the full
 ID returned by the API for older jobs too, since their IDs can be longer.
 
-- `400` for an unknown mode, empty GOST-only selection, invalid ZIP directory,
+- `400` for an unknown mode, standard or document type, invalid boolean,
+  incompatible profile options, empty GOST-only selection, invalid ZIP directory,
   missing files or no supported documents.
 - `403` if the account lacks `run_checks`.
 - `413` for an oversized request, too many documents, or exceeding either
@@ -138,6 +172,11 @@ with `gost=S2,F1`, `weights=S2:50,F1:100` and `scale=10`. Only `F1` passed.
     "progress": 100,
     "step": "Готово! Прочитано 1 из 1, сохранено в базу: 1.",
     "mode": "full",
+    "standard": "7.32-2017",
+    "standard_label": "ГОСТ 7.32-2017",
+    "document_type": null,
+    "long_term": false,
+    "save_memory": true,
     "total": 1,
     "done_files": 1,
     "text_pairs": 0,
@@ -200,7 +239,13 @@ The terminal states `cancelled` and `error` have no report. `summary` is
 `null` until a result is published. A successful job may still contain
 individual file errors.
 
-Jobs stored before the introduction of `mode` default to `full`.
+Older jobs default to `mode=full` and `standard=7.32-2017` when these fields
+are absent. New jobs also return `standard_label` for display, `document_type`,
+`long_term` and `save_memory`. For example, the letter above has the label
+`ГОСТ Р 7.0.97-2025 (beta) · Письмо`. The **beta** label describes ALENA's
+implementation. Always send and compare the identifier `standard=7.0.97-2025`.
+Business documents use the filename for identification.
+
 In `gost_only`, the server skips comparisons within the batch and against the
 archive, including when `use_memory=1`. The job's `text_pairs`, `img_pairs`
 and `threshold` are `null`. The summary's `threshold`, `matches_total`,
@@ -232,13 +277,24 @@ and `summary.plag_flagged` is true if any student was flagged.
 passed. If no criterion was selected for a readable text, `gost` is `null`
 and `grade` is an object with `criteria: 0`, `pct: null`, `score: null`
 and an empty `lost` list. `summary.gost` averages scored works, including
-zeros. `summary.clean` counts those that passed every checked criterion
-and had at least one criterion checked.
+zeros. `summary.clean` counts works with at least one scored criterion and
+no failed scored criteria. These works can still have recommendations.
 
-For new checks, `students[].no_text` is `true` when the document opened but
-yielded fewer than 30 normalized words. Such works require manual grading.
-Their images are still eligible for comparison in full mode, and their
-fingerprints are saved. `summary.no_text` counts these works.
+For `7.0.97-2025`, unscored and inconclusive checks are excluded from both
+percentages. `students[].recommendations` lists advisory items requiring
+attention with `code`, `text` and `details`. When `advisory_only` is true the
+document has advisory results and no scored criteria. Its `gost` and
+`grade.pct` are null. The report lists each result. A skipped check produces
+no result. For example, selecting only `D8` for a readable one-page letter
+returns `advisory_only: false`, `grade.criteria: 0` and `gost: null`.
+
+`students[].no_text` indicates insufficient text to check formatting.
+For `7.32-2017` this means fewer than 30 normalized words. For `7.0.97-2025`,
+short letters with extractable text still receive formatting checks. In full
+mode these rows have `short_text: true`, `no_text: false` and `plag: null`
+when they fall below the comparison threshold of 30 words. Images remain
+eligible for comparison in full mode. `summary.no_text` counts the rows
+requiring manual grading due to insufficient text.
 
 Conversion or PDF read failures populate `students[].error` and produce no
 fingerprint. A completed batch can include failed files. In both cases

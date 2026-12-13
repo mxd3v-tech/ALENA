@@ -6,7 +6,7 @@
 
 **А**втоматический **Л**овец **Ё**рничества, **Н**ебрежности и **А**утентичности
 
-*Проверка студенческих отчётов: заимствования, дубли изображений и ГОСТ 7.32-2017 – за один проход*
+*Проверка отчётов и деловых документов по ГОСТ 7.32-2017 и ГОСТ Р 7.0.97-2025 (beta), поиск заимствований и дублей изображений*
 
 [![Tests](https://github.com/mxd3v-tech/ALENA/actions/workflows/tests.yml/badge.svg)](https://github.com/mxd3v-tech/ALENA/actions/workflows/tests.yml)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
@@ -30,8 +30,14 @@ ODT и DOC**. АЛЁНА собирает один автономный HTML-о�
 
 При запуске выберите режим. **Заимствования и ГОСТ** сравнивает текст и
 изображения и проверяет оформление. **Только ГОСТ** выдаёт замечания по
-выбранным критериям и оценку за оформление. Оба режима сохраняют отпечатки
-прочитанных работ для будущего поиска заимствований.
+выбранным критериям и оценку за оформление.
+
+В **Новой проверке** выберите стандарт для всей партии. По умолчанию действует
+**ГОСТ 7.32-2017** для отчётов. Для писем и приказов выберите
+**ГОСТ Р 7.0.97-2025 (beta)** и укажите вид документа. В обоих режимах отпечатки
+студенческих отчётов сохраняются в базе заимствований, а для деловых документов
+сохранение нужно включить отдельно. История проверки и HTML-отчёт остаются
+доступны в обоих случаях.
 
 Руководство описывает ветку `main`. Режим **Только ГОСТ** и номера новых
 проверок из пяти символов появились в [v1.0.1](https://github.com/mxd3v-tech/ALENA/releases/tag/v1.0.1).
@@ -45,6 +51,7 @@ ODT и DOC**. АЛЁНА собирает один автономный HTML-о�
 | 📝 | **Сходство текста** | Сравнение последовательностей из пяти слов с поправкой для коротких текстов. В отчёте видны максимальное сходство каждой работы и общие фрагменты для пар, достигших порога. Матрица вмещает от 2 до 32 работ, включая отобранные архивные |
 | 🖼 | **Дублирование изображений** | pHash 12×12 (144 бита) для целого изображения и двух центральных фрагментов. Для скриншотов интерфейсов сравниваются только целые изображения |
 | 📐 | **ГОСТ 7.32-2017** | 22 критерия: 10 структурных и 12 по оформлению – от полей страницы до подписей рисунков |
+| 📄 | **ГОСТ Р 7.0.97-2025 (beta)** | До 12 критериев для деловых документов. Оценка и рекомендации для ручной проверки выводятся отдельно |
 | 🎓 | **Рекомендуемая оценка** | Взвешенная доля пройденных критериев оформления и готовый отзыв студенту |
 | 🗂 | **База отпечатков** | Собственный архив преподавателя и работы коллег из общих групп |
 | 👥 | **Учётные записи** | Роли, индивидуальные права, журнал входов, политика паролей |
@@ -57,9 +64,11 @@ ODT и DOC**. АЛЁНА собирает один автономный HTML-о�
 пары получают пометку «похожий интерфейс – проверьте вручную». В число
 дублей они не входят.
 
-Если после нормализации осталось меньше 30 слов, оформление проверяют вручную.
-Система пропускает текстовое сравнение и критерии ГОСТ, но сохраняет отпечаток
-и в полном режиме сравнивает доступные изображения. Ошибки чтения PDF и сбои
+Если после нормализации осталось меньше 30 слов, приложение пропускает
+текстовое сравнение и проверку по ГОСТ 7.32-2017. По ГОСТ Р 7.0.97-2025
+проверяются и короткие документы с извлекаемым текстом. Сканы без текста
+требуют ручной проверки. В полном режиме сравниваются и изображения.
+Ошибки чтения PDF и сбои
 конвертации видны в ведомости. Такие файлы не получают оценку, не учитываются
 в среднем и не попадают в базу отпечатков.
 
@@ -78,7 +87,7 @@ ODT и DOC**. АЛЁНА собирает один автономный HTML-о�
         |           |            |
         v           v            v
       ГОСТ        Текст     Изображения
-   22 критерия  5-граммы       pHash
+   По профилю   5-граммы       pHash
         |           |            |
         |           +-----+------+
         |                 |
@@ -87,7 +96,7 @@ ODT и DOC**. АЛЁНА собирает один автономный HTML-о�
         +--------+--------+
                  |
                  v
-    HTML-отчёт и новые отпечатки
+    HTML-отчёт и, по выбору, отпечатки
     PDF по запросу
 ```
 
@@ -183,8 +192,9 @@ gunicorn --workers=1 --threads=8 --timeout=300 -b 0.0.0.0:5000 app:app
 
 В разделе **Администрирование → Настройки** задаются порог и набор критериев
 для веб-формы, веса, шкала, срок хранения проверок и политика паролей.
-В API без явных параметров `threshold` и `gost` используются порог 60%
-и все 22 критерия. Веса и шкала по умолчанию берутся из настроек.
+Критерии и веса настраиваются отдельно для каждого стандарта. В API без
+`threshold` и `gost` используются порог 60% и все применимые критерии
+выбранного стандарта. Веса и шкала по умолчанию берутся из настроек.
 
 ---
 
@@ -193,7 +203,7 @@ gunicorn --workers=1 --threads=8 --timeout=300 -b 0.0.0.0:5000 app:app
 | Раздел | Что там |
 |---|---|
 | **Проверки** | Загруженные партии, прогресс, отчёты, остановка идущей проверки |
-| **Новая проверка** | Выбор режима, загрузка папки или ZIP, критерии ГОСТ и их веса, порог для поиска заимствований |
+| **Новая проверка** | Выбор стандарта и режима, загрузка папки или ZIP, критерии ГОСТ и их веса, порог для поиска заимствований |
 | **Обзор** | Сводка: успеваемость, частые нарушения, динамика |
 | **База отчётов** | Отпечатки работ, выгрузка списка в CSV или данных в JSON, удаление записей |
 | **Пользователи** | Учётные записи, права, выдача ключей API |
@@ -254,6 +264,53 @@ HTML-файлы и выбранные для очистки отпечатки �
 исключается лишь точное совпадение с прошлой версией по имени файла и SHA-256
 нормализованного текста. Для скана без текста используются имя файла, номера
 страниц и точные pHash изображений. Остальные обезличенные работы сравниваются между собой.
+
+---
+
+## Критерии ГОСТ Р 7.0.97-2025 (beta)
+
+Пометка **beta** относится к модулю АЛЁНЫ. Он проверяет часть требований
+[стандарта для организационно-распорядительных документов](https://protect.gost.ru/gost/details/360994e3-9a70-47b9-ab3a-cf21809e26ed).
+
+1. Откройте **Новая проверка → Стандарт оформления** и выберите **ГОСТ Р 7.0.97-2025 (beta)**.
+2. Укажите один вид для всей партии — письмо, приказ, протокол, акт или справку.
+   Для общих требований выберите **Другой документ**.
+3. Чтобы проверить только оформление, выберите **Только ГОСТ**. Оставьте
+   **Сохранить в базе заимствований** выключенным, если текст и миниатюры
+   не должны пополнять архив. История и отчёт при этом сохраняются.
+4. Загрузите файлы и нажмите **Запустить проверку**. В отчёте документы
+   перечислены по именам файлов. ФИО из адресата или подписи не используется
+   для поиска пересдач.
+
+| Код | Что проверяет АЛЁНА | Влияет на оценку |
+|---|---|---|
+| `D1` | Формат и календарная корректность распознанной даты | Да |
+| `D2` | Наименование вида документа для приказа, протокола, акта и справки | Да |
+| `D3` | Признаки регистрационного номера | Нет |
+| `D4` | Расшифровка подписи или текст отметки об электронной подписи | Нет |
+| `D5` | Возможный адресат письма, форма изложения в приказе или протоколе | Нет |
+| `D6` | Форматы А4 и А5. Для А6 в категории «Другой документ» нужна ручная проверка | Да |
+| `D7` | Видимые границы текста на каждом листе. Минимум слева 20 мм, справа 10 мм, сверху и снизу 20 мм | Да |
+| `D8` | Порядок и расположение номеров со второй страницы, сверху по центру в 10 мм от края | Да |
+| `D9` | Преобладающий размер шрифта и рекомендуемые 12, 13 и 14 пт | Нет |
+| `D10` | Оценка абзацного отступа 1,25 см | Нет |
+| `D11` | Оценка межстрочного интервала | Нет |
+| `D12` | Признаки выравнивания текста по ширине | Нет |
+
+Параметр **Срок хранения свыше 10 лет** увеличивает минимум левого поля
+до 30 мм. Он не меняет срок хранения файлов в АЛЁНЕ. Для одного листа
+`D8` пропускается. Если дату не удалось распознать или измерить поля
+невозможно, приложение предлагает ручную проверку без потери баллов.
+Когда остались только рекомендации, оценка не выставляется.
+
+Например, у одностраничного письма с распознанной датой и измеримыми полями
+в оценку могут войти три пункта — дата, формат листа и поля. Результат
+**3/3** совместим с рекомендацией вручную проверить адресата или подпись.
+
+Система оценивает видимую вёрстку PDF. Параметры стилей, подлинность подписи,
+соответствие локальным правилам организации и полноту реквизитов нужно сверять
+отдельно. Процент показывает долю выполненных оцениваемых критериев.
+[Текст стандарта, разделы 3, 5 и 6](https://storage.consultant.ru/site20/202507/29/rosstandart_290725-gost.pdf).
 
 ---
 
@@ -424,7 +481,7 @@ pip install -r requirements-dev.txt && ruff check .    # линтер
 работа для проверок ГОСТа задаётся словарём. Написаны они на стандартном
 `unittest` – сверх `requirements.txt` не требуется ничего.
 
-Эталон из [`tests/fixtures.py`](tests/fixtures.py) проходит все 22 критерия.
+Эталон из [`tests/fixtures.py`](tests/fixtures.py) проходит все 22 критерия ГОСТ 7.32-2017.
 В [тестах ГОСТ](tests/test_gost.py) отдельные нарушения проверяются на изменённых
 копиях эталона.
 
@@ -446,7 +503,8 @@ GitHub Release с описанием из журнала. Тогда кнопк�
 Журнал установленной версии доступен по ссылке в боковом меню даже без сети.
 
 При добавлении критерия обновите `GOST_CHECKS`, список вызовов в `check_gost()`
-и `FLAW_TEXT` в [`checker/gost.py`](checker/gost.py). Для новых сохраняемых
+и `FLAW_TEXT` в модуле нужного стандарта — [`checker/gost.py`](checker/gost.py)
+или [`checker/gost_7097.py`](checker/gost_7097.py). Для новых сохраняемых
 полей проверьте оба хранилища и перенос данных в
 [`checker/sqlmigrate.py`](checker/sqlmigrate.py).
 
@@ -471,7 +529,7 @@ GitHub Release с описанием из журнала. Тогда кнопк�
 letter: **A**utomatic **L**ocator of **E**vasion, **N**egligence and
 **A**uthenticity.*
 
-*Student report checking: borrowing, duplicated images and GOST 7.32-2017 – in a single pass*
+*Check reports and business documents against GOST 7.32-2017 and GOST R 7.0.97-2025 (beta) and find matching text and images*
 
 [Русский](#алёна) · **English** · [GitHub Wiki (RU)](https://github.com/mxd3v-tech/ALENA/wiki) · [REST API](API_REFERENCE.md)
 
@@ -492,7 +550,10 @@ each student. A match needs a teacher's judgment.
 
 **Borrowing and GOST** compares text and images and checks formatting.
 **GOST only** reports on the selected criteria and recommends a formatting
-grade. Both modes save fingerprints of readable documents for future comparisons.
+grade. Choose one standard for the batch. Both modes archive fingerprints
+by default for student reports (GOST 7.32-2017). For business documents
+using the **GOST R 7.0.97-2025 (beta)** profile, archiving requires opting in. Job history and the
+HTML report are saved in both cases.
 
 ---
 
@@ -503,6 +564,7 @@ grade. Both modes save fingerprints of readable documents for future comparisons
 | 📝 | **Text similarity** | Sets of five-word sequences with an adjustment for short texts. The report shows the highest similarity per work and shared passages for pairs reaching the threshold. The matrix covers 2–32 works, including relevant archive entries |
 | 🖼 | **Duplicated images** | 144-bit pHash for the whole image and two centre crops. Interface screenshots use only the whole image |
 | 📐 | **GOST 7.32-2017** | 22 criteria: 10 structural and 12 formatting – from page margins to figure captions |
+| 📄 | **GOST R 7.0.97-2025 (beta)** | Up to 12 checks for business documents, including a separate section for manual review |
 | 🎓 | **Recommended grade** | Weighted percentage of passed criteria and feedback for each student |
 | 🗂 | **Fingerprint base** | A teacher's own archive plus entries from colleagues in shared groups |
 | 👥 | **Accounts** | Roles, individual permissions, login history, password policy |
@@ -515,9 +577,10 @@ Screenshots of the same interface can look alike even when students worked
 independently. Borderline pairs are flagged for manual review and excluded
 from the duplicate count.
 
-Reports with fewer than 30 words after normalization require manual grading.
-They skip text comparison and GOST checks. Their fingerprints are stored and
-full mode still compares any extracted images. Files that fail to open or
+Documents with fewer than 30 normalized words skip text comparison and
+GOST 7.32-2017 checks. GOST R 7.0.97-2025 still checks short documents
+with extractable text. Textless scans need manual review. Full mode still
+compares any extracted images. Files that fail to open or
 convert appear with an error in the roster. They receive no grade, contribute
 to no average and add no fingerprints.
 
@@ -536,7 +599,7 @@ Extraction: text, fonts, margins, images
         |           |            |
         v           v            v
       GOST        Text        Images
-   22 criteria   5-grams       pHash
+   By profile    5-grams       pHash
         |           |            |
         |           +-----+------+
         |                 |
@@ -545,7 +608,7 @@ Extraction: text, fonts, margins, images
         +--------+--------+
                  |
                  v
-    HTML report and new fingerprints
+    HTML report and optional fingerprints
     PDF on request
 ```
 
@@ -641,7 +704,8 @@ Startup settings are documented in
 
 Use **Администрирование → Настройки** (Administration → Settings) for web form
 defaults, grade weights and scale, retention, password and lockout policies.
-API requests that omit `threshold` and `gost` use 60% and all 22 criteria.
+Each standard has its own criteria and weights. API requests that omit
+`threshold` and `gost` use 60% and all applicable criteria for the selected standard.
 Default weights and scale come from the administrator's settings.
 
 ---
@@ -651,7 +715,7 @@ Default weights and scale come from the administrator's settings.
 | Section | Contents |
 |---|---|
 | **Проверки** (Checks) | Uploaded batches, progress, reports, stopping a running check |
-| **Новая проверка** (New check) | Choose a mode, upload a folder or ZIP, pick GOST criteria and weights, and set the threshold for borrowing checks |
+| **Новая проверка** (New check) | Choose a standard and mode, upload a folder or ZIP, pick GOST criteria and weights, and set the threshold for borrowing checks |
 | **Обзор** (Overview) | Digest: performance, frequent violations, trends |
 | **База отчётов** (Fingerprint base) | Fingerprints, CSV listing, JSON export, record deletion |
 | **Пользователи** (Users) | Accounts, permissions, API key issuance |
@@ -706,6 +770,32 @@ When no student name is recognized (even if only the group is known), only the
 exact previous version with the same filename and SHA-256 of normalized text is
 skipped. A textless scan uses the filename, image pHashes and page numbers. Other
 anonymous works are still compared with one another.
+
+---
+
+## GOST R 7.0.97-2025 criteria (beta)
+
+The **beta** label describes ALENA's implementation of selected requirements
+from the [standard for organizational and administrative documents](https://protect.gost.ru/gost/details/360994e3-9a70-47b9-ab3a-cf21809e26ed).
+In **Новая проверка → Стандарт оформления**, choose **ГОСТ Р 7.0.97-2025 (beta)**.
+Choose one document type per batch — letter, order, minutes, act, certificate
+or **Другой документ** for general checks. For formatting alone, select
+**Только ГОСТ**. Leave **Сохранить в базе заимствований** unchecked to keep
+the documents out of the comparison archive. ALENA lists them by filename.
+
+- Scored checks cover the date format (`D1`), type heading where applicable
+  (`D2`), paper size (`D6`), visible margins (`D7`) and page numbers from
+  page two onwards (`D8`). Select storage over ten years for a minimum left
+  margin of 30 mm. This option does not change application retention.
+- Registration numbers, signatures, type-specific wording and addressees
+  (`D3`–`D5`), font size and estimates of paragraph layout (`D9`–`D12`)
+  receive separate advisory results. Inconclusive checks also require manual
+  review. The grade only uses applicable scored results.
+- Signature authenticity, local policies and the full set of required details
+  need manual verification. See the [API reference](API_REFERENCE.md) for all codes.
+
+A one-page letter can pass all three scored checks for date, paper size
+and margins and still have recommendations about the addressee or signature.
 
 ---
 
@@ -875,7 +965,7 @@ PyMuPDF, and the report the GOST checks read is a plain dict. They are written
 against the standard-library `unittest` and need nothing beyond
 `requirements.txt`.
 
-The [reference report](tests/fixtures.py) passes all 22 criteria. The
+The [reference report](tests/fixtures.py) passes all 22 GOST 7.32-2017 criteria. The
 [GOST tests](tests/test_gost.py) introduce specific defects in copies of it.
 
 [tests.yml](.github/workflows/tests.yml) runs Ruff on Python 3.11 and tests
@@ -890,7 +980,8 @@ Pushing the matching `vX.Y.Z` tag triggers version validation, tests and a
 GitHub Release in the upstream repository.
 
 When adding a criterion, update `GOST_CHECKS`, the calls in `check_gost()`
-and `FLAW_TEXT` in [checker/gost.py](checker/gost.py). Check both storage
+and `FLAW_TEXT` in [checker/gost.py](checker/gost.py) or
+[checker/gost_7097.py](checker/gost_7097.py). Check both storage
 backends and [data migration](checker/sqlmigrate.py) when adding persisted fields.
 
 ---
