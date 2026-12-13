@@ -6,6 +6,7 @@
 """
 
 import base64
+from functools import cache
 from pathlib import Path
 
 from checker.releases import APP_VERSION as APP_VERSION
@@ -28,18 +29,16 @@ APP_TAGLINE = 'Проверка студенческих отчётов'
 TEAM = '#au_team'
 
 LOGO_PATH = Path(__file__).parent.parent / 'au_logo.png'
+DARK_LOGO_PATH = LOGO_PATH.parent / 'static' / 'au_logo-dark.svg'
 
-_logo_cache = None
 
-
-def logo_data_uri() -> str:
+@cache
+def logo_data_uri(*, dark: bool = False) -> str:
     """Логотип строкой data: – отчёт остаётся одним самодостаточным файлом,
     его можно переслать почтой и открыть без сети."""
-    global _logo_cache
-    if _logo_cache is None:
-        try:
-            raw = LOGO_PATH.read_bytes()
-            _logo_cache = 'data:image/png;base64,' + base64.b64encode(raw).decode()
-        except OSError:
-            _logo_cache = ''
-    return _logo_cache
+    path, mime = (DARK_LOGO_PATH, 'image/svg+xml') if dark else (LOGO_PATH, 'image/png')
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return ''
+    return f'data:{mime};base64,' + base64.b64encode(raw).decode('ascii')

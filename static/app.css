@@ -275,11 +275,21 @@ a:focus-visible { border-radius: 2px; }
 
 .rail { background: var(--rail); color: var(--rail-ink); display: flex; flex-direction: column; min-height: 0; }
 .rail-brand { padding: var(--space-4) var(--space-4) var(--space-3); display: flex; gap: var(--space-3); align-items: center; }
-/* Марка приложения – логотип. Белая подложка обязательна: контур у него
-   тёмный и на тёмной шапке пропадает. */
-.rail-mark {
-  width: 34px; height: 34px; flex: none; border-radius: var(--radius);
+.rail-mark { width: 34px; height: 34px; }
+.rail-mark, .about-top img {
+  flex: none; border-radius: var(--radius);
   background: #fff; padding: 3px; object-fit: contain; display: block;
+}
+/* У тёмной версии знака белый контур, а выводы доходят до края изображения. */
+:root[data-theme="dark"] :is(.rail-mark, .about-top img) {
+  content: url('au_logo-dark.svg');
+  background: transparent; padding: 0; border-radius: 0;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) :is(.rail-mark, .about-top img) {
+    content: url('au_logo-dark.svg');
+    background: transparent; padding: 0; border-radius: 0;
+  }
 }
 .rail-name { font-weight: 750; font-size: var(--text-15); color: #fff; letter-spacing: -.01em; }
 .rail-sub { font-size: var(--text-11); color: var(--rail-muted); margin-top: 1px; line-height: var(--leading-snug); }
@@ -661,7 +671,6 @@ input[type="range"] { width: 100%; accent-color: var(--brand); }
   margin-top: var(--space-2); padding: var(--space-2) var(--space-2) 3px;
   border-top: 1px solid var(--rail-rule);
 }
-.about-top img { flex: none; background: #fff; border-radius: var(--radius); padding: 3px; }
 .team-tag { font-size: var(--text-12); font-weight: 700; color: var(--rail-strong); }
 .team-note { font-size: var(--text-11); color: var(--rail-muted); margin-left: auto; }
 

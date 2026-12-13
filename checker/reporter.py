@@ -1179,10 +1179,22 @@ def generate_html_report(reports: list, historical: list,
         dl_btn = ''
 
 
-    # Логотип встраивается один раз – фоном для двух меток, иначе строка
-    # base64 весом под 70 КБ лежала бы в файле дважды.
+    # Шапка и подвал используют одну копию каждого знака. Для печати
+    # остаётся исходный PNG, тёмный SVG нужен только на экране.
     logo = branding.logo_data_uri()
+    dark_logo = branding.logo_data_uri(dark=True)
     logo_css = f'.logo-mark {{ background-image: url({logo}); }}' if logo else ''
+    if logo and dark_logo:
+        dark_style = ('background: var(--dark-logo) center / contain no-repeat; '
+                      'padding: 0; border: 0; border-radius: 0;')
+        logo_css += f'''
+@media screen {{
+  :root {{ --dark-logo: url({dark_logo}); }}
+  :root[data-theme="dark"] .logo-mark {{ {dark_style} }}
+}}
+@media screen and (prefers-color-scheme: dark) {{
+  :root:not([data-theme="light"]) .logo-mark {{ {dark_style} }}
+}}'''
     logo_img = '<span class="brand-logo logo-mark"></span>' if logo else ''
     acronym = ''.join(f'<li><b>{letter}</b>{word[1:]}</li>'
                       for letter, word in branding.ACRONYM)
@@ -1408,8 +1420,6 @@ a:focus-visible { border-radius: 2px; }
   background: var(--card); border: 1px solid var(--rule); border-radius: var(--radius-lg);
   font-size: var(--text-12); color: var(--muted);
 }
-/* Подложка у метки белая, а страница теперь тоже белая – без рамки метка
-   растворяется. */
 .brand-foot .logo-mark {
   width: 32px; height: 32px; flex: none; padding: 2px;
   border: 1px solid var(--rule); border-radius: var(--radius-sm);
