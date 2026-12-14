@@ -43,6 +43,8 @@ ODT и DOC**. АЛЁНА собирает один автономный HTML-о�
 проверок из пяти символов появились в [v1.0.1](https://github.com/mxd3v-tech/ALENA/releases/tag/v1.0.1).
 Проверка деловых документов по ГОСТ Р 7.0.97-2025 (beta) доступна с
 [v1.1.0](https://github.com/mxd3v-tech/ALENA/releases/tag/v1.1.0).
+Проверка расположения реквизитов бланка (`D13`) появилась в
+[v1.1.1](https://github.com/mxd3v-tech/ALENA/releases/tag/v1.1.1).
 
 ---
 
@@ -553,6 +555,8 @@ letter: **A**utomatic **L**ocator of **E**vasion, **N**egligence and
 > [v1.0.1](https://github.com/mxd3v-tech/ALENA/releases/tag/v1.0.1).
 > GOST R 7.0.97-2025 checks for business documents (beta) are available starting with
 > [v1.1.0](https://github.com/mxd3v-tech/ALENA/releases/tag/v1.1.0).
+> The advisory letterhead layout check (`D13`) is available starting with
+> [v1.1.1](https://github.com/mxd3v-tech/ALENA/releases/tag/v1.1.1).
 
 ---
 
