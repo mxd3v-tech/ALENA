@@ -53,7 +53,7 @@ ODT и DOC**. АЛЁНА собирает один автономный HTML-о�
 | 📝 | **Сходство текста** | Сравнение последовательностей из пяти слов с поправкой для коротких текстов. В отчёте видны максимальное сходство каждой работы и общие фрагменты для пар, достигших порога. Матрица вмещает от 2 до 32 работ, включая отобранные архивные |
 | 🖼 | **Дублирование изображений** | pHash 12×12 (144 бита) для целого изображения и двух центральных фрагментов. Для скриншотов интерфейсов сравниваются только целые изображения |
 | 📐 | **ГОСТ 7.32-2017** | 22 критерия: 10 структурных и 12 по оформлению – от полей страницы до подписей рисунков |
-| 📄 | **ГОСТ Р 7.0.97-2025 (beta)** | До 12 критериев для деловых документов. Оценка и рекомендации для ручной проверки выводятся отдельно |
+| 📄 | **ГОСТ Р 7.0.97-2025 (beta)** | До 13 критериев для деловых документов. Оценка и рекомендации для ручной проверки выводятся отдельно |
 | 🎓 | **Рекомендуемая оценка** | Взвешенная доля пройденных критериев оформления и готовый отзыв студенту |
 | 🗂 | **База отпечатков** | Собственный архив преподавателя и работы коллег из общих групп |
 | 👥 | **Учётные записи** | Роли, индивидуальные права, журнал входов, политика паролей |
@@ -298,6 +298,17 @@ HTML-файлы и выбранные для очистки отпечатки �
 | `D10` | Оценка абзацного отступа 1,25 см | Нет |
 | `D11` | Оценка межстрочного интервала | Нет |
 | `D12` | Признаки выравнивания текста по ширине | Нет |
+| `D13` | Расположение реквизитов на первом листе. Для письма ориентир — угловой бланк, для приказа, протокола, акта и справки — продольный | Нет |
+
+Для `D13` АЛЁНА определяет положение реквизитов автора по тексту PDF.
+Если бланк не удалось распознать или он отличается от выбранного образца,
+в отчёте появится рекомендация сверить его с правилами организации.
+В категории **Другой документ** проверка пропускается.
+[Пункт 6.4 ГОСТа](https://storage.consultant.ru/site20/202507/29/rosstandart_290725-gost.pdf#page=19)
+описывает оба варианта, а в приложении В показаны и
+[угловой](https://storage.consultant.ru/site20/202507/29/rosstandart_290725-gost.pdf#page=25),
+и [продольный](https://storage.consultant.ru/site20/202507/29/rosstandart_290725-gost.pdf#page=26)
+бланки письма.
 
 Параметр **Срок хранения свыше 10 лет** увеличивает минимум левого поля
 до 30 мм. Он не меняет срок хранения файлов в АЛЁНЕ. Для одного листа
@@ -568,7 +579,7 @@ HTML report are saved in both cases.
 | 📝 | **Text similarity** | Sets of five-word sequences with an adjustment for short texts. The report shows the highest similarity per work and shared passages for pairs reaching the threshold. The matrix covers 2–32 works, including relevant archive entries |
 | 🖼 | **Duplicated images** | 144-bit pHash for the whole image and two centre crops. Interface screenshots use only the whole image |
 | 📐 | **GOST 7.32-2017** | 22 criteria: 10 structural and 12 formatting – from page margins to figure captions |
-| 📄 | **GOST R 7.0.97-2025 (beta)** | Up to 12 checks for business documents, including a separate section for manual review |
+| 📄 | **GOST R 7.0.97-2025 (beta)** | Up to 13 checks for business documents, including a separate section for manual review |
 | 🎓 | **Recommended grade** | Weighted percentage of passed criteria and feedback for each student |
 | 🗂 | **Fingerprint base** | A teacher's own archive plus entries from colleagues in shared groups |
 | 👥 | **Accounts** | Roles, individual permissions, login history, password policy |
@@ -795,6 +806,10 @@ the documents out of the comparison archive. ALENA lists them by filename.
   (`D3`–`D5`), font size and estimates of paragraph layout (`D9`–`D12`)
   receive separate advisory results. Inconclusive checks also require manual
   review. The grade only uses applicable scored results.
+- `D13` compares the first-page letterhead with a preferred layout. ALENA
+  looks for the sender's details at the top left on letters and across the
+  top on orders, minutes, acts and certificates. It skips **Другой документ**.
+  The check is advisory. Figures В.2 and В.3 illustrate both layouts for letters.
 - Signature authenticity, local policies and the full set of required details
   need manual verification. See the [API reference](API_REFERENCE.md) for all codes.
 

@@ -27,6 +27,7 @@ DOCUMENT_TYPES = {
 CHECK_DOCUMENT_TYPES = {
     'D2': ['order', 'protocol', 'act', 'certificate'],
     'D5': ['letter', 'order', 'protocol'],
+    'D13': ['letter', 'order', 'protocol', 'act', 'certificate'],
 }
 
 GOST_CHECKS = [
@@ -66,10 +67,14 @@ GOST_CHECKS = [
     ('D12', 'Выравнивание по ширине', 'format',
      'Сопоставляем правые края длинных строк внутри абзацев. '
      'Проверка по PDF приблизительная (п. 3.5).'),
+    ('D13', 'Расположение реквизитов бланка', 'format',
+     'Ориентир для письма — угловой бланк, для приказа, протокола, акта и справки — '
+     'продольный. ГОСТ допускает оба варианта письма (рис. В.2 и В.3). '
+     'Сверьте с образцом организации.'),
 ]
 ALL_CODES = [c[0] for c in GOST_CHECKS]
 CHECK_NAMES = {c[0]: c[1] for c in GOST_CHECKS}
-ADVISORY_CODES = {'D3', 'D4', 'D5', 'D9', 'D10', 'D11', 'D12'}
+ADVISORY_CODES = {'D3', 'D4', 'D5', 'D9', 'D10', 'D11', 'D12', 'D13'}
 WEIGHT_CODES = [code for code in ALL_CODES if code not in ADVISORY_CODES]
 FLAW_TEXT = {
     'D1': 'Проверьте запись даты документа',
@@ -84,6 +89,7 @@ FLAW_TEXT = {
     'D10': 'Проверьте абзацный отступ',
     'D11': 'Проверьте межстрочный интервал',
     'D12': 'Проверьте выравнивание текста по ширине',
+    'D13': 'Сверьте расположение реквизитов с образцом бланка организации',
 }
 
 
@@ -164,10 +170,14 @@ def _date(header):
                    manual=True)
 
 
+def _name_pattern(document_type):
+    # Разрядка заголовка иногда превращается в пробелы между буквами.
+    return re.compile(r'^' + r'\s*'.join(DOCUMENT_TYPES[document_type]) + r'\b', re.I)
+
+
 def _document_name(header, document_type):
     name = DOCUMENT_TYPES[document_type]
-    # Разрядка заголовка иногда превращается в пробелы между буквами.
-    pattern = re.compile(r'^' + r'\s*'.join(name) + r'\b', re.I)
+    pattern = _name_pattern(document_type)
     passed = any(pattern.match(line) for line in header)
     if passed:
         return _result('D2', True, f'Найдено наименование «{name}» (п. 5.9).')
@@ -371,6 +381,84 @@ def _typography(pages):
                       'Проверьте выравнивание по ширине (п. 3.5).')
 
 
+_SENDER = re.compile(
+    r'\b(?:ООО|[ПНОЗ]?АО|ИП|ФГБУ|министерство|администрация|департамент|комитет|'
+    r'учреждение|общество|университет|ИНН|КПП|ОГРН|ОКПО|тел(?:ефон)?|факс)\b|@|www\.', re.I)
+
+
+def _letterhead_layout(first, document_type):
+    """Определяем зону реквизитов автора на первом листе по схемам Б.1 и Б.2."""
+    width, height = first.get('page_w'), first.get('page_h')
+    if not width or not height or first.get('page', 1) != 1:
+        return None
+    heading = None if document_type == 'letter' else _name_pattern(document_type)
+    starts, ends, centers = [], [], []
+    identified = False
+    for line in first.get('lines') or []:
+        if any(line.get(key) is None for key in ('x0', 'x1', 'top')):
+            return None
+        if line['top'] > min(90 * PT_PER_MM, height / 3):
+            break
+        text = line['text'].strip()
+        is_heading = heading and heading.match(text)
+        left, right = line['x0'] / width, line['x1'] / width
+        # Адресат и гриф утверждения справа не входят в блок автора.
+        center = (left + right) / 2
+        if left >= 0.48 and center > 0.56 and not is_heading:
+            continue
+        # Дата и номер бывают слева даже у продольного письма.
+        if _DATE.match(text) or _NUMBER.match(text) or re.match(r'^(?:На\s*№|_+)', text, re.I):
+            break
+        if not has_text(text):
+            continue
+        if re.match(r'^Уважаем', text, re.I) or _END_SENTENCE.search(text):
+            break
+        # Строка длиннее 12 см с запасом 5 мм (п. 3.5) может объединять
+        # две колонки. Не используем её как признак продольного бланка.
+        if line['x1'] - line['x0'] > 125 * PT_PER_MM:
+            if identified:
+                break
+            continue
+        starts.append(left)
+        ends.append(right)
+        centers.append(center)
+        if is_heading:
+            # Само по себе название вида документа не указывает на бланк.
+            identified = len(starts) > 1
+            break
+        if not heading and _SENDER.search(text):
+            identified = True
+
+    if not identified:
+        return None
+
+    # Границы зон ориентировочные (п. 6.3). Внутри зоны возможны как
+    # центрированные, так и начинающиеся от общего левого края строки (п. 6.5).
+    if max(ends) <= 0.53 and max(centers) <= 0.39:
+        return 'угловой'
+    if min(centers) >= 0.42 and max(centers) <= 0.60:
+        return 'продольный'
+    if max(starts) - min(starts) <= 0.025 and 0.20 <= min(starts) <= 0.35 and max(ends) >= 0.60:
+        return 'продольный'
+    return None
+
+
+def _letterhead(first, document_type):
+    layout = _letterhead_layout(first, document_type)
+    expected = 'угловой' if document_type == 'letter' else 'продольный'
+    if layout:
+        figure = 'Б.1' if layout == 'угловой' else 'Б.2'
+        finding = f'По расположению реквизитов распознан {layout} бланк (рис. {figure}).'
+        if layout == expected:
+            return _result('D13', True, finding)
+    else:
+        finding = 'По реквизитам первого листа не удалось определить вариант бланка.'
+    note = ('ГОСТ допускает оба варианта письма (рис. В.2 и В.3). '
+            if document_type == 'letter' else '')
+    return _result('D13', False, f'{finding} В этой проверке ориентир — {expected} бланк. '
+                   f'{note}Сверьте с образцом организации (п. 6.6).')
+
+
 def check_gost(report: dict, enabled=None, document_type='generic', long_term=False) -> list:
     """Вернуть выбранные применимые критерии, в том числе для коротких писем."""
     by_page = report.get('text_by_page') or []
@@ -400,4 +488,6 @@ def check_gost(report: dict, enabled=None, document_type='generic', long_term=Fa
     results = [run() for code, run in checks.items() if code in selected]
     if selected & {'D10', 'D11', 'D12'}:
         results.extend(c for c in _typography(pages) if c['code'] in selected)
+    if 'D13' in selected:
+        results.append(_letterhead(pages[0] if pages else {}, document_type))
     return results

@@ -120,6 +120,10 @@ Criterion codes are case-insensitive. Reports use `S1`–`S9`, `S5A` and
 | `D10` | Estimated first-line indent | No |
 | `D11` | Estimated line spacing | No |
 | `D12` | Estimated justification | No |
+| `D13` | First-page letterhead layout. The preferred layout is upper left for `letter` and across the top for `order`, `protocol`, `act` and `certificate`. Skipped for `generic`. | No |
+
+For `D13`, a different or unclear layout prompts manual review. GOST R
+7.0.97-2025 shows both layouts for letters in figures В.2 and В.3.
 
 This request checks a letter without comparing it or adding it to the archive.
 Set `AU_API_KEY` to an API key with permission to run checks.

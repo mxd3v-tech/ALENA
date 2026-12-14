@@ -210,3 +210,21 @@ class CheckModeTests(unittest.TestCase):
         self.assertEqual(self.client.post('/upload/cancel', headers=self.headers,
                                           data={'upload_id': upload}).status_code, 200)
         self.assertEqual(web._public_job({'status': 'done'})['mode'], 'full')
+
+    def test_corner_letterhead_with_addressee_on_the_same_line(self):
+        with pymupdf.open() as document:
+            page = document.new_page()
+            page.insert_font(fontname='office', fontbuffer=pymupdf.Font('helv').buffer)
+            for x, y, text in ((62, 90, 'ООО Пример'), (330, 90, 'Директору АО Вектор'),
+                               (62, 110, 'Тел. +7 (495) 000-00-00'), (330, 110, 'И.И. Иванову'),
+                               (62, 130, '10.12.2026 № 5'), (95, 190, 'Направляем договор.')):
+                page.insert_text((x, y), text, fontname='office', fontsize=12)
+            pdf = document.tobytes()
+        response = self.client.post('/api/v1/jobs', headers=self.headers, data={
+            'mode': 'gost_only', 'standard': '7.0.97-2025', 'document_type': 'letter',
+            'gost': 'D13', 'files': (io.BytesIO(pdf), 'letter.pdf')})
+        self.assertEqual(response.status_code, 201)
+        row = self.finished(response.json['job_id'])['summary']['students'][0]
+        self.assertTrue(row['advisory_only'])
+        self.assertIsNone(row['gost'])
+        self.assertEqual(row['recommendations'], [])
