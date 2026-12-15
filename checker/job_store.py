@@ -162,14 +162,16 @@ def save(job_id: str, data: dict) -> None:
         _owner_cache.pop(str(path), None)
 
 
-def load_all(owner=None) -> dict:
+def load_all(owner=None, *, section_ids=None) -> dict:
     if db.DB_ENABLED:
-        return db.jobs_load_all(owner)
+        return db.jobs_load_all(owner, section_ids=section_ids)
     with _lock, _process_lock():
         store = _read_all_unlocked()
-    if owner is None:
+    if owner is None and section_ids is None:
         return store
-    return {k: v for k, v in store.items() if v.get('owner', '') == owner}
+    return {k: v for k, v in store.items()
+            if (owner is None or v.get('owner', '') == owner)
+            and (section_ids is None or (v.get('section_id') or '') in section_ids)}
 
 
 def count(owner=None) -> int:

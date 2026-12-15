@@ -216,6 +216,30 @@ gunicorn --workers=1 --threads=8 --timeout=300 -b 0.0.0.0:5000 app:app
 | **Настройки** | Значения по умолчанию, пароли, состояние системы |
 | **Миграция базы** | Перенос данных между JSON и PostgreSQL в обе стороны |
 
+### Проверки по дисциплинам и заданиям
+
+1. На странице **Проверки** нажмите **Создать раздел** и введите название дисциплины, например «Базы данных».
+2. Для отдельного задания нажмите **Создать раздел** ещё раз. В поле **Вложить в раздел** выберите «Базы данных» и назовите задание, например «Лабораторная № 1». Задание можно создать и без дисциплины.
+3. Выберите раздел и нажмите **Проверить в разделе**. Создать или выбрать раздел можно и в **Новой проверке**, в том числе после выбора файлов.
+
+Фильтр истории, сводка на странице **Проверки** и поиск по базе используют один и тот же состав раздела.
+
+| Выбор при запуске | С какими архивными работами сравниваются текст и изображения |
+|---|---|
+| Базы данных | С вашими работами по всей дисциплине, включая все вложенные задания |
+| Базы данных / Лабораторная № 1 | Только с вашими работами по этому заданию |
+| Без раздела | Со всем вашим архивом и работами коллег из общих групп |
+
+В полном режиме файлы одной партии по-прежнему сравниваются между собой.
+Разделы не меняют доступ коллег к сохранённым отпечаткам. Членство в группе
+само по себе не открывает названия чужих разделов.
+
+Старые проверки доступны по фильтру **Без раздела**. Кнопка **Переместить**
+в карточке переносит проверку вместе с её отпечатками. При переименовании
+и переносе готовый отчёт сохраняет исходные результаты и название при запуске.
+Удаление раздела возвращает его проверки и отпечатки в **Без раздела**.
+Сначала удалите вложенные разделы и дождитесь завершения активных проверок.
+
 ### Роли и права
 
 По умолчанию преподаватель видит свои проверки и собственный архив.
@@ -227,7 +251,7 @@ gunicorn --workers=1 --threads=8 --timeout=300 -b 0.0.0.0:5000 app:app
 
 | Право | Что разрешает |
 |---|---|
-| `run_checks` | Запускать новые проверки |
+| `run_checks` | Запускать проверки, управлять своими разделами и перемещать свои проверки |
 | `delete_own` | Удалять свои проверки |
 | `delete_all` | С ролью `admin` удалять чужие проверки, очищать данные всех преподавателей и выполнять полную замену базы |
 | `manage_base` | Удалять отдельные отпечатки. Для чужого отпечатка нужны также `admin` и `delete_all` |
@@ -257,7 +281,7 @@ HTML-файлы и выбранные для очистки отпечатки �
 «База отчётов». Членство не даёт доступа к истории проверок и HTML-отчётам
 коллег или права удалять их записи.
 
-Поиск использует свой архив и архивы всех коллег, с которыми преподаватель
+Без раздела поиск использует свой архив и архивы всех коллег, с которыми преподаватель
 состоит хотя бы в одной общей группе. После роспуска группы сохраняются
 собственные отпечатки и доступ через другие группы.
 
@@ -404,6 +428,9 @@ curl -fsS "$BASE/jobs/$job" -H "X-API-Key: $AU_API_KEY"
 | Метод | Путь | Действие |
 |---|---|---|
 | `GET` | `/health` | Проверка живости, без авторизации |
+| `GET` · `POST` | `/sections` | Список личных разделов · создать раздел |
+| `PATCH` · `DELETE` | `/sections/<id>` | Переименовать · удалить раздел |
+| `PATCH` | `/jobs/<id>/section` | Переместить проверку с отпечатками |
 | `POST` | `/jobs` | Запустить проверку |
 | `GET` | `/jobs` · `/jobs/<id>` | Список проверок · состояние одной |
 | `POST` | `/jobs/<id>/cancel` | Остановить идущую проверку |
@@ -430,6 +457,9 @@ curl -fsS "$BASE/jobs/$job" -H "X-API-Key: $AU_API_KEY"
 
 В JSON-режиме каждая проверка хранится в `memory/jobs/<id>.json`. Старый общий
 `memory/jobs.json` переносится в этот формат автоматически при первом запуске.
+Разделы хранятся в `memory/sections.json`. SQL-дамп включает и пустые разделы.
+В JSON из базы отчётов попадают разделы доступных отпечатков и их родительские
+разделы в пределах прав на просмотр истории.
 
 При импорте приложение извлекает данные известных таблиц без выполнения
 загруженного SQL. Объединение может обновить учётные записи, группы и настройки.
@@ -743,6 +773,25 @@ Default weights and scale come from the administrator's settings.
 | **Настройки** (Settings) | Defaults, passwords, system state |
 | **Миграция базы** (Migration) | Move data between JSON and PostgreSQL, both ways |
 
+### Checks by course and assignment
+
+On **Проверки**, select **Создать раздел** to create a course or a standalone assignment.
+To group assignments under a course, create another section and choose the course
+in **Вложить в раздел**. Select a section and click **Проверить в разделе**, or
+choose or create a section on **Новая проверка** after selecting files.
+
+The history filter, its totals and archive comparison include the selected section
+and its direct children. Selecting an assignment limits text and image matching
+to your own work in that assignment. **Без раздела** at launch uses the entire
+personal and shared group archive. Files in a full check still compare with each other.
+Group members retain access to shared fingerprints. Group membership alone grants
+no access to other teachers' section names.
+
+Find older jobs under **Без раздела** in history. **Переместить** moves a job
+with its fingerprints. Existing reports retain their results and original section
+name. Deleting a section leaves its jobs and fingerprints unfiled. Delete nested
+sections first and wait for active jobs to finish.
+
 ### Roles and permissions
 
 By default a teacher sees their own checks and archive. Fingerprint keys
@@ -753,7 +802,7 @@ depend on the permissions set for each account.
 
 | Permission | Grants |
 |---|---|
-| `run_checks` | Start new checks |
+| `run_checks` | Start checks, manage personal sections and move own jobs |
 | `delete_own` | Delete own checks |
 | `delete_all` | With the `admin` role, delete other teachers' jobs, clear all teachers' data and perform a full restore |
 | `manage_base` | Delete individual fingerprints. Deleting a colleague's entry also requires `admin` and `delete_all` |
@@ -779,7 +828,7 @@ their shared groups, including submissions from other courses.
 It grants no access to colleagues' checks or HTML reports
 and no permission to delete their entries.
 
-The comparison pool includes the owner's fingerprints and those of colleagues
+With no section selected, the comparison pool includes the owner's fingerprints and those of colleagues
 who share at least one group with the owner. Disbanding a group preserves each
 owner's data and access through any remaining groups.
 
@@ -897,6 +946,9 @@ Wait for `status=done` before downloading the report. See the
 | Method | Path | Action |
 |---|---|---|
 | `GET` | `/health` | Liveness check, no auth |
+| `GET` · `POST` | `/sections` | List personal sections · create a section |
+| `PATCH` · `DELETE` | `/sections/<id>` | Rename · delete a section |
+| `PATCH` | `/jobs/<id>/section` | Move a job with its fingerprints |
 | `POST` | `/jobs` | Start a check |
 | `GET` | `/jobs` · `/jobs/<id>` | List checks · one check's state |
 | `POST` | `/jobs/<id>/cancel` | Stop a running check |
@@ -924,6 +976,9 @@ HTML separately in `reports/`. Back up this directory alongside the SQL dump.
 
 In JSON mode each check is stored in `memory/jobs/<id>.json`. The legacy shared
 `memory/jobs.json` is migrated to this layout automatically on first start.
+Sections are stored in `memory/sections.json`. SQL backups include empty sections.
+JSON fingerprint exports include referenced sections and their parents when
+the caller can view the owner's history.
 
 The importer reads known tables without executing uploaded SQL. A merge can
 update accounts, groups and settings.

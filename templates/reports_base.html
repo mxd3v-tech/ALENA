@@ -9,11 +9,11 @@
   <span>
     {% if sees_all %}
     <b>Доступны отпечатки всех преподавателей</b> – {{ entries | length }} записей.
-    Для поиска совпадений используются ваши работы и работы коллег из общих групп.
+    Без раздела поиск идёт по вашим работам и работам коллег из общих групп.
     {% elif my_teams %}
     <b>Это общая база вашей группы</b>{% if my_teams | length > 1 %} (их несколько){% endif %}:
     {% for t in my_teams %}<b>{{ t.name }}</b>{% if not loop.last %}, {% endif %}{% endfor %}.
-    Поиск заимствований идёт по работам всех участников – {{ entries | length }} записей.
+    Без раздела поиск идёт по работам всех участников – {{ entries | length }} записей.
     Участие в группе не даёт права удалять чужие отпечатки.
     {% else %}
     <b>Это ваша база.</b> При сравнении с архивом поиск идёт только по вашим отпечаткам.
@@ -31,7 +31,7 @@
        title="Выгрузка включает тексты работ и миниатюры изображений. Администратор может импортировать JSON в разделе «Миграция базы».">JSON</a>
     <div class="search" style="max-width:260px;">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-      <input type="text" id="base-search" placeholder="ФИО или группа" aria-label="Поиск по базе">
+        <input type="text" id="base-search" placeholder="ФИО, группа или раздел" aria-label="Поиск по базе">
     </div>
   </div>
   <div class="tbl-wrap">
@@ -47,10 +47,12 @@
       </thead>
       <tbody id="base-body">
         {% for e in entries %}
-        <tr data-hay="{{ ((e.student.name or '') ~ ' ' ~ (e.student.group or '')) | lower }}">
+        <tr data-hay="{{ ((e.student.name or '') ~ ' ' ~ (e.student.group or '') ~ ' ' ~ (e.section_label or '')) | lower }}">
           <td>{{ e.student.name or 'Имя не распознано' }}</td>
           <td class="mono">{{ e.student.group or '–' }}</td>
-          <td class="sub">{{ e.filename }}</td>
+          <td class="sub">{{ e.filename }}
+            {% if e.section_label %}<span class="job-section">{{ e.section_label }}</span>{% endif %}
+          </td>
           {% if show_owner %}
           <td class="sub">{% if e.owner == user.login %}Вы{% else %}{{ e.owner_fio or '–' }}{% endif %}</td>
           {% endif %}

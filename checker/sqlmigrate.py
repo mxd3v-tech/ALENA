@@ -10,18 +10,18 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from checker import accounts, db, gost, gost_7097, job_store, jsonstore, memory_store, teams
+from checker import accounts, db, gost, gost_7097, job_store, jsonstore, memory_store, sections, teams
 from checker.text_plagiarism import text_fingerprint
 
-TABLES = ('users', 'jobs', 'fingerprints', 'login_events', 'settings', 'teams')
+TABLES = ('users', 'jobs', 'fingerprints', 'login_events', 'settings', 'teams', 'sections')
 _JOB_COLS = ('job_id', 'data')
 _FP_COLS = ('entry_key', 'key_base', 'version', 'filename', 'student',
             'normalized_text', 'text_hash', 'image_data', 'pages_count', 'job_id',
-            'added_at', 'owner')
+            'added_at', 'owner', 'section_id')
 _EVENT_COLS = ('ts', 'login', 'ok', 'ip', 'ua', 'reason')
 # Restoring a backup must never reactivate a previously revoked cookie.
 _COLUMNS = {'users': tuple(c for c in db.USER_COLS if c != 'session_version'),
-            'teams': db.TEAM_COLS, 'jobs': _JOB_COLS,
+            'teams': db.TEAM_COLS, 'sections': db.SECTION_COLS, 'jobs': _JOB_COLS,
             'fingerprints': _FP_COLS, 'login_events': _EVENT_COLS,
             'settings': ('key', 'value')}
 _ORDER = tuple(_COLUMNS)
@@ -64,6 +64,7 @@ def counts() -> dict:
             'fingerprints': len(memory_store.load_store()),
             'login_events': len(accounts.recent_logins(None)),
             'teams': len(teams.load_teams()),
+            'sections': len(sections.load()),
         }
 
 
@@ -83,6 +84,8 @@ def _export_rows(table):
         yield from accounts.load_users(include_deleted=True).values()
     elif table == 'teams':
         yield from teams.load_teams().values()
+    elif table == 'sections':
+        yield from sections.load().values()
     elif table == 'jobs':
         for key, data in job_store.load_all().items():
             yield {'job_id': key, 'data': data}
@@ -225,6 +228,8 @@ def _records(stream, meta):
     required = set(TABLES)
     if meta.get('legacy_counts') and 'teams' not in meta['counts']:
         required.remove('teams')
+    if isinstance(meta.get('counts'), dict) and 'sections' not in meta['counts']:
+        required.remove('sections')
     meta['complete'] = started and committed and required <= clears
 
 
@@ -321,12 +326,18 @@ def _validate(table, rec):
     _require(isinstance(rec, dict) and not set(rec) - set(_COLUMNS[table]), table)
     key = _COLUMNS[table][0]
     _require(isinstance(rec.get(key), str) and rec[key], f'{table}.{key}')
+    if table in ('jobs', 'fingerprints'):
+        row = rec.get('data') if table == 'jobs' else rec
+        if isinstance(row, dict) and row.get('section_id') is not None:
+            sid = row['section_id']
+            _require(isinstance(sid, str) and (not sid or sections.ID_RE.fullmatch(sid)),
+                     f'{table}.section_id')
     if table == 'jobs':
         _require(job_store.JOB_ID_RE.fullmatch(rec[key]), 'jobs.job_id')
         job = rec.get('data')
         _require(isinstance(job, dict) and job.get('status') in
                  ('done', 'error', 'processing', 'cancelled'), 'jobs.status')
-        for field in ('owner', 'owner_fio', 'step', 'created_at', 'error'):
+        for field in ('owner', 'owner_fio', 'step', 'created_at', 'error', 'section_at_run'):
             _require(job.get(field) is None or isinstance(job[field], str), f'jobs.{field}')
         if 'report_sha256' in job:
             _require(isinstance(job['report_sha256'], str) and
@@ -340,7 +351,7 @@ def _validate(table, rec):
             doc_type = job.get('document_type')
             _require(isinstance(doc_type, str) and doc_type in gost_7097.DOCUMENT_TYPES,
                      'jobs.document_type')
-        for field in ('save_memory', 'long_term'):
+        for field in ('save_memory', 'use_memory', 'long_term'):
             _require(field not in job or type(job[field]) is bool, f'jobs.{field}')
         for field in ('progress', 'total', 'done_files'):
             _require(field not in job or _integer(job[field]), f'jobs.{field}')
@@ -402,6 +413,9 @@ def _validate(table, rec):
                      all(re.fullmatch('[0-9a-fA-F]{36}', h) for h in image['hashes']) and
                      (not image.get('thumb') or memory_store.valid_preview(image['thumb'])),
                      'fingerprints.image_data')
+    elif table == 'sections':
+        _require(all(isinstance(rec.get(field), str) for field in db.SECTION_COLS)
+                 and rec['owner'] and sections.ID_RE.fullmatch(rec[key]), 'sections')
     elif table == 'teams':
         _require(isinstance(rec.get('name'), str) and _strings(rec.get('members')), 'teams')
         _require(rec.get('created_at') is None or isinstance(rec['created_at'], str), 'teams.created_at')
@@ -440,6 +454,7 @@ class _Staged:
         spool.execute('CREATE TABLE rows_data (tbl TEXT, ident TEXT, data TEXT, UNIQUE(tbl,ident))')
         self.counts = dict.fromkeys(TABLES, 0)
         self.referenced_logins = set()
+        self.section_refs = set()
         # Only the fingerprint-only JSON adapter supplies these fields.
         self.owner_ids = meta.get('owner_ids')
         self.confirmed_owners = meta.get('confirmed_owners', set())
@@ -452,9 +467,12 @@ class _Staged:
         except sqlite3.IntegrityError as exc:
             raise ValueError(f'Повторяющийся ключ в таблице {table}') from exc
         self.counts[table] += 1
-        if table == 'jobs':
-            self.referenced_logins.add(rec['data'].get('owner'))
-        elif table == 'fingerprints':
+        if table in ('jobs', 'fingerprints'):
+            row = rec['data'] if table == 'jobs' else rec
+            self.referenced_logins.add(row.get('owner'))
+            if row.get('section_id'):
+                self.section_refs.add((row.get('owner'), row['section_id']))
+        elif table == 'sections':
             self.referenced_logins.add(rec.get('owner'))
         elif table == 'teams':
             self.referenced_logins.update(rec['members'])
@@ -495,10 +513,15 @@ def staged_rows(source, replace=False):
                          all(t in TABLES and _integer(n) and stage.counts[t] == n
                              for t, n in numbers.items()), 'не совпадает число строк в дампе')
                 if meta.get('legacy_counts'):
-                    required = set(TABLES) - {'settings', 'teams'}
+                    required = set(TABLES) - {'settings', 'teams', 'sections'}
                     _require(required <= numbers.keys(), 'неполный заголовок дампа')
                 else:
-                    _require(numbers.keys() == set(TABLES), 'неполный заголовок дампа')
+                    required = set(TABLES)
+                    if 'sections' not in numbers:
+                        required.remove('sections')  # SQL before personal sections
+                    _require(numbers.keys() == required, 'неполный заголовок дампа')
+                _require(not stage.counts['sections'] or 'sections' in numbers,
+                         'не указано число разделов')
             stage.complete = bool(meta.get('complete') and numbers
                                   and stage.counts['settings'] == 1 and stage.counts['users'])
             if replace:
@@ -526,7 +549,7 @@ def restore(rows, replace=False, keep_login='', protected_job_ids=()):
         with transaction():
             if db.DB_ENABLED:
                 with db._conn() as conn:
-                    conn.execute('LOCK TABLE users, fingerprints, jobs, teams, settings, login_events '
+                    conn.execute('LOCK TABLE users, fingerprints, jobs, teams, sections, settings, login_events '
                                  'IN SHARE ROW EXCLUSIVE MODE')
             return _apply(rows, replace, keep_login)
     finally:
@@ -582,6 +605,7 @@ def _apply(stage, replace, keep_login):
         _require(keep_login not in stage.referenced_logins,
                  'логин администратора связан в дампе с другой учётной записью. '
                  'Войдите под отдельным локальным администратором для переноса')
+    stats['sections'] = _restore_sections(stage, replace)
     if replace:
         memory_store.clear_store(None)
         for key in teams.load_teams():
@@ -649,6 +673,26 @@ def _apply(stage, replace, keep_login):
     return stats
 
 
+def _restore_sections(stage, replace):
+    current = sections.load()
+    imported = {row['section_id']: row for row in stage.rows('sections')}
+    if not replace:
+        for key in current.keys() & imported.keys():
+            _require(current[key] == imported.pop(key), 'конфликт разделов проверок')
+    catalog = imported if replace else current | imported
+    sections.validate(catalog)
+    for owner, key in stage.section_refs:
+        _require(key in catalog and catalog[key]['owner'] == owner,
+                 'раздел не найден или принадлежит другому преподавателю')
+    if stage.owner_ids is not None:
+        used = {key for _, key in stage.section_refs}
+        used |= {catalog[key]['parent_id'] for key in used}
+        _require(imported.keys() <= used, 'в JSON есть разделы без отпечатков')
+    if imported or (replace and current):
+        sections.save(imported.values(), replace=replace)
+    return len(imported)
+
+
 def _restore_fingerprints(stage, replace):
     """Run inside the restore transaction and its writer lock on both backends."""
     store = {}
@@ -659,6 +703,10 @@ def _restore_fingerprints(stage, replace):
             existing = (db.fp_load_all(keys=store) if db.DB_ENABLED
                         else memory_store.load_store())
             for key in store.keys() & existing.keys():
+                # JSON shared by a colleague omits the owner's section. An
+                # otherwise identical entry keeps its existing assignment.
+                if stage.owner_ids is not None and not store[key].get('section_id'):
+                    existing[key].pop('section_id', None)
                 if store[key] != existing[key]:
                     raise ValueError(f'Конфликт отпечатка {key}. '
                                      'Под этим ключом уже хранится другая работа.')
@@ -669,6 +717,8 @@ def _restore_fingerprints(stage, replace):
 
     for entry in stage.rows('fingerprints'):
         key = entry.pop('entry_key')
+        if not entry.get('section_id'):
+            entry.pop('section_id', None)
         for field in ('filename', 'job_id', 'added_at', 'owner'):
             entry[field] = entry.get(field) or ''
         entry['pages_count'] = entry.get('pages_count') or 0

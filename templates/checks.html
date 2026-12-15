@@ -1,7 +1,8 @@
 {% extends "layout.html" %}
+{% from '_sections.html' import picker, editor with context %}
 {% block title %}Проверки{% endblock %}
 {% block heading %}Проверки{% endblock %}
-{% block subheading %}Загруженные пачки отчётов и их результаты{% endblock %}
+{% block subheading %}История и результаты по дисциплинам и заданиям{% endblock %}
 
 {% block content %}
 <div id="checks-screen"
@@ -14,16 +15,19 @@
      появления отзывов, в сводке есть только коды критериев. #}
   <script type="application/json" id="flaw-map">{{ flaw_text | tojson }}</script>
 
+  {{ picker(history=true) }}
+  {{ editor() }}
+
   <div class="tiles">
     <div class="tile">
       <span class="eyebrow">Проверок</span>
       <span class="tile-val" id="t-checks">–</span>
-      <span class="tile-foot">{% if can(user, 'see_all') %}по всем преподавателям{% else %}ваших{% endif %}</span>
+      <span class="tile-foot" id="t-scope">{% if can(user, 'see_all') %}по всем преподавателям{% else %}ваших{% endif %}</span>
     </div>
     <div class="tile">
       <span class="eyebrow">Отчётов обработано</span>
       <span class="tile-val" id="t-files">–</span>
-      <span class="tile-foot">файлов во всех проверках</span>
+      <span class="tile-foot">файлов в списке</span>
     </div>
     <div class="tile">
       <span class="eyebrow">Средний балл ГОСТ</span>
@@ -42,7 +46,7 @@
       <div class="pane-head">
         <div class="search">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-          <input type="text" id="job-search" placeholder="Группа, номер, ФИО, дата" aria-label="Поиск по проверкам: группа, номер проверки, ФИО, дата">
+          <input type="text" id="job-search" placeholder="Группа, ФИО, раздел…" aria-label="Поиск по проверкам, группам, ФИО, датам и разделам">
         </div>
         {% if can(user, 'delete_own') %}
         <button class="btn sm danger" id="clear-own" title="Удалить свои проверки и отпечатки">Очистить мои</button>

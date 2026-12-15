@@ -4,8 +4,10 @@
 {% block subheading %}Выберите стандарт и загрузите документы{% endblock %}
 
 {% from '_criteria.html' import criteria with context %}
+{% from '_sections.html' import picker, editor with context %}
 
 {% block content %}
+{{ editor() }}
 <form id="upload-form" data-max-mb="{{ upload_max_mb }}">
   {# Лист ожидания. Проверка идёт на сервере и переживает перезагрузку страницы,
      поэтому панель показывается и при запуске, и когда страницу открыли заново
@@ -13,6 +15,7 @@
   <div class="section" id="run-panel" hidden style="margin-bottom:12px;">
     <div class="section-head">
       <h2 id="run-title">Идёт проверка</h2>
+      <span class="job-section" id="run-section" hidden></span>
       <span class="spacer"></span>
       <span class="mono" id="run-pct">0%</span>
     </div>
@@ -37,6 +40,8 @@
     <div>
       <div class="section">
         <div class="section-body">
+          {{ picker() }}
+          <p class="hint" id="section-hint" aria-live="polite"></p>
           <div class="field">
             <label for="standard">Стандарт оформления</label>
             <select id="standard" name="standard">
@@ -108,7 +113,7 @@
           <label class="check" style="margin-top:14px;">
             <input type="checkbox" id="use-memory" checked>
             <span><b>Сравнивать с базой отчётов</b><br>
-              <span class="hint">Ищем совпадения с работами, которые ранее проверяли вы
+              <span class="hint" id="memory-hint">Ищем совпадения с работами, которые ранее проверяли вы
                 и коллеги из ваших групп преподавателей.</span></span>
           </label>
         </div>

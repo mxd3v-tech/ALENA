@@ -60,7 +60,7 @@ except Exception:
     WEASYPRINT_OK = False
 
 from checker import (accounts, branding, convert, db, gost_7097, grading, job_store,
-                     releases, sqlmigrate, summary as summary_mod, teams)
+                     releases, sections, sqlmigrate, summary as summary_mod, teams)
 from checker.extractor        import extract_report
 from checker.gost             import check_gost, GOST_CHECKS, ALL_CODES, FLAW_TEXT, STANDARD
 from checker.job_store        import JOB_ID_RE
@@ -891,15 +891,52 @@ def _find_job(job_id: str, *, _locked=False):
     return None if stored is None else _public_job(_mark_if_stale(job_id, stored, _locked))
 
 
-def _all_jobs(user):
+def _all_jobs(user, *, section_ids=None):
     scope = _scope(user)
     merged = {jid: _public_job(_mark_if_stale(jid, data))
-              for jid, data in job_store.load_all(scope).items()}
+              for jid, data in job_store.load_all(scope, section_ids=section_ids).items()}
     with jobs_lock:
         for jid, j in jobs.items():
-            if scope is None or j.get('owner', '') == scope:
+            if ((scope is None or j.get('owner', '') == scope)
+                    and (section_ids is None or (j.get('section_id') or '') in section_ids)):
                 merged[jid] = _public_job(j)
     return merged
+
+
+def _section_context():
+    catalog = sections.load(g.user['login'])
+    selected = request.args.get('section_id', '')
+    if selected and selected not in catalog:
+        abort(404, description='Раздел не найден.')
+    return dict(section_options=sections.options(catalog), selected_section=selected,
+                section_name_max=sections.NAME_MAX)
+
+
+def _section_labels(rows, owner, catalog=None):
+    """Resolve current names only on output. Reports retain the name at launch."""
+    for row in rows:
+        sid = row.get('section_id')
+        if not sid:
+            continue
+        if catalog is None:
+            catalog = sections.load(owner)
+        if sid in catalog and catalog[sid]['owner'] == row.get('owner'):
+            row['section_label'] = sections.label(catalog, sid)
+            row['section_parent_id'] = catalog[sid]['parent_id']
+
+
+def _list_jobs():
+    sid = request.args.get('section_id')
+    catalog = None
+    ids = None if sid is None else {''}
+    if sid:
+        catalog = sections.load(g.user['login'])
+        if sid not in catalog:
+            return jsonify(error='Раздел не найден.'), 404
+        ids = sections.scope(catalog, sid)
+    records = _all_jobs(g.user, section_ids=ids)
+    _section_labels(records.values(), _scope(g.user), catalog)
+    return jsonify(records)
 
 
 # ─────────────────────────  Pages  ─────────────────────────
@@ -907,7 +944,8 @@ def _all_jobs(user):
 @app.route('/')
 @login_required
 def index():
-    return render_template('checks.html', page='checks', flaw_text=FLAW_TEXT | gost_7097.FLAW_TEXT)
+    return render_template('checks.html', page='checks', flaw_text=FLAW_TEXT | gost_7097.FLAW_TEXT,
+                           **_section_context())
 
 
 @app.route('/overview')
@@ -921,17 +959,34 @@ def overview():
 @permission_required('run_checks')
 def new_check():
     conf = accounts.get_settings()
-    return render_template('new.html', page='new', **_criteria_context(conf),
+    return render_template('new.html', page='new', **_criteria_context(conf), **_section_context(),
                            upload_max_mb=UPLOAD_MAX_MB,
                            upload_max_text=_mb_text(UPLOAD_MAX_MB),
                            threshold=grading.as_percent(float(conf.get('default_threshold', 0.6))))
 
 
+def _visible_fingerprints(scope):
+    """Teacher groups share fingerprints, but not colleagues' personal sections."""
+    from checker.memory_store import load_store
+    store = load_store(scope)
+    if not _sees_all(g.user):
+        for entry in store.values():
+            if entry.get('owner') != g.user['login']:
+                entry.pop('section_id', None)
+    return store
+
+
+def _base_entries():
+    from checker.memory_store import get_summary
+    entries = get_summary(_visible_fingerprints(_base_scope(g.user)))
+    _section_labels(entries, _scope(g.user))
+    return entries
+
+
 @app.route('/base')
 @login_required
 def base_page():
-    from checker.memory_store import load_store, get_summary
-    entries = get_summary(load_store(_base_scope(g.user)))
+    entries = _base_entries()
     fio_by_login = {lg: u.get('fio', lg) for lg, u in accounts.load_users().items()}
     for e in entries:
         e['owner_fio'] = fio_by_login.get(e.get('owner', ''), e.get('owner', ''))
@@ -949,14 +1004,15 @@ def base_page():
 def base_export():
     """Download the fingerprint base: a spreadsheet of what is stored, or a
     full JSON dump that can be carried to another instance."""
-    from checker.memory_store import load_store, get_summary
-
-    scope = _base_scope(g.user)
     stamp = datetime.now().strftime('%d.%m.%Y')
 
     if request.args.get('format') == 'json':
         with sqlmigrate.transaction(snapshot=True):
-            store = load_store(scope)
+            scope = _base_scope(g.user)
+            store = _visible_fingerprints(scope)
+            catalog = sections.load(_scope(g.user))
+            used = {row['section_id'] for row in store.values() if row.get('section_id')}
+            used |= {catalog[key]['parent_id'] for key in used}
             users = accounts.load_users(include_deleted=True)
             owner_ids = {login: users[login]['account_id']
                          for login in {entry.get('owner') for entry in store.values()}
@@ -967,6 +1023,7 @@ def base_export():
             'scope':       'all' if scope is None else ', '.join(scope),
             'count':       len(store),
             'owner_ids':   owner_ids,
+            'sections':    [catalog[key] for key in sorted(used) if key],
             'entries':     store,
         }, ensure_ascii=False, indent=2)
         return send_file(
@@ -976,20 +1033,20 @@ def base_export():
             download_name=f'alena-base-{stamp}.json',
         )
 
-    store = load_store(scope)
     fio_by_login = {lg: u.get('fio', lg) for lg, u in accounts.load_users().items()}
     buf = io.StringIO()
     # Semicolons and a BOM: what Excel with Russian locale opens without a
     # column-splitting dialog.
     writer = csv.writer(buf, delimiter=';', lineterminator='\r\n')
     writer.writerow(['Студент', 'Группа', 'Файл', 'Версия', 'Страниц',
-                     'Рисунков', 'Добавлен', 'Проверка', 'Преподаватель'])
-    for e in get_summary(store):
+                     'Рисунков', 'Добавлен', 'Проверка', 'Преподаватель', 'Раздел'])
+    for e in _base_entries():
         writer.writerow(_csv_row([
             e['student'].get('name', ''), e['student'].get('group', ''),
             e['filename'], e['version'], e['pages_count'], e['image_count'],
             e['added_at'], e['job_id'],
             fio_by_login.get(e.get('owner', ''), e.get('owner', '')),
+            e.get('section_label', ''),
         ]))
     return send_file(
         io.BytesIO(b'\xef\xbb\xbf' + buf.getvalue().encode('utf-8')),
@@ -1172,6 +1229,8 @@ def _fingerprint_rows(stream, confirmed_owners=''):
         raise ValueError('Некорректные идентификаторы владельцев отпечатков')
     if type(payload.get('count')) is not int or payload['count'] != len(entries):
         raise ValueError('Количество отпечатков расходится с заголовком выгрузки')
+    if not isinstance(payload.get('sections', []), list):
+        raise ValueError('Некорректный список разделов.')
     rows = []
     for key, entry in entries.items():
         if not key or not isinstance(entry, dict):
@@ -1180,7 +1239,7 @@ def _fingerprint_rows(stream, confirmed_owners=''):
             raise ValueError('В отпечатке не указан логин владельца')
         rows.append(dict(entry, entry_key=key))
     # Confirmation comes exclusively from the importing administrator.
-    return {'fingerprints': rows, 'owner_ids': owner_ids,
+    return {'fingerprints': rows, 'sections': payload.get('sections', []), 'owner_ids': owner_ids,
             'confirmed_owners': set(confirmed_owners.replace(',', ' ').split())}
 
 
@@ -1337,7 +1396,7 @@ def migration_import():
                           'загрузка базы из ' + ext[1:].upper())
     flash('Дамп загружен. Учётных записей: {users}, проверок: {jobs}, '
           'отпечатков: {fingerprints}, записей журнала: {login_events}, '
-          'групп преподавателей: {teams}.'
+          'групп преподавателей: {teams}, разделов: {sections}.'
           .format(**stats))
     return redirect(url_for('admin_migration'))
 
@@ -1473,6 +1532,7 @@ def _check_options(form) -> dict:
     weight_codes = [c for c in codes if c in WEIGHT_CODES]
     weights, scale = _grade_params(form, weight_codes)
     return {
+        'section_id': form.get('section_id', ''),
         'standard': standard,
         'document_type': document_type,
         'long_term': long_term,
@@ -1708,7 +1768,8 @@ def _start_job(uploaded, threshold: float | None, owner, **options):
 
 def _launch(tmp_dir: str, threshold: float | None, owner, enabled_checks=None,
             use_memory=True, weights=None, scale=grading.DEFAULT_SCALE, *,
-            standard=STANDARD, document_type='generic', long_term=False, save_memory=None):
+            standard=STANDARD, document_type='generic', long_term=False, save_memory=None,
+            section_id=''):
     """Пересчитать принятые файлы и запустить поток проверки.
 
     enabled_checks: list of GOST check codes to evaluate, or None for all.
@@ -1754,6 +1815,7 @@ def _launch(tmp_dir: str, threshold: float | None, owner, enabled_checks=None,
         'total':      expected,
         'done_files': 0,
         'mode':       'gost_only' if threshold is None else 'full',
+        'use_memory': threshold is not None and use_memory,
         'standard':   standard,
         'standard_label': label,
         'document_type': document_type if administrative else None,
@@ -1771,6 +1833,14 @@ def _launch(tmp_dir: str, threshold: float | None, owner, enabled_checks=None,
     }
     try:
         with jobs_lock:
+            # A section may have been removed while the browser sent the files.
+            # Never silently widen a requested comparison to the whole archive.
+            if section_id:
+                catalog = sections.load(owner['login'])
+                if section_id not in catalog:
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+                    return None, 'Раздел не найден. Выберите другой раздел.', 400
+                job.update(section_id=section_id, section_at_run=sections.label(catalog, section_id))
             for _ in range(8):
                 job_id = uuid.uuid4().hex[:5]
                 if (job_id in jobs or (REPORTS_DIR / f'{job_id}.html').exists()
@@ -1806,6 +1876,7 @@ def _job_status(job_id: str):
         abort(404)
     if not _may_view(job, g.user):
         return _deny('Эта проверка принадлежит другому преподавателю.')
+    _section_labels([job], job.get('owner'))
     return jsonify(job)
 
 
@@ -1980,8 +2051,7 @@ def _delete_job(job_id: str):
 
 
 def _memory_summary():
-    from checker.memory_store import load_store, get_summary
-    return jsonify(get_summary(load_store(_base_scope(g.user))))
+    return jsonify(_base_entries())
 
 
 def _memory_delete(key: str):
@@ -2202,7 +2272,7 @@ def memory_delete():
 @app.route('/jobs')
 @login_required
 def list_jobs():
-    return jsonify(_all_jobs(g.user))
+    return _list_jobs()
 
 
 @app.route('/jobs/active')
@@ -2221,6 +2291,7 @@ def list_active_jobs():
             and data.get('owner', '') == g.user['login']]
     mine.sort(key=lambda data: (job_store.parse_created_at(
         data.get('created_at')) or datetime.min), reverse=True)
+    _section_labels(mine, g.user['login'])
     return jsonify(mine)
 
 
@@ -2639,7 +2710,7 @@ def _publish_job(job_id, owner, html, reports, completed):
             completed['beat'] = time.time()
             with sqlmigrate.transaction():
                 if job.get('save_memory', True):
-                    add_reports(reports, job_id, owner)
+                    add_reports(reports, job_id, owner, section_id=job.get('section_id', ''))
                 job_store.save(job_id, dict(_public_job(job), **completed))
                 staged.replace(target)
                 published = True
@@ -2701,7 +2772,12 @@ def _process_job(job_id: str, tmp_dir: str, threshold: float | None,
         compare = threshold is not None
         store = {}
         if compare and use_memory:
-            store = load_store(teams.visible_owners(owner))
+            if sid := live_job.get('section_id'):
+                with sqlmigrate.transaction(snapshot=True):
+                    ids = sections.scope(sections.load(owner), sid)
+                    store = load_store(owner, section_ids=ids)
+            else:
+                store = load_store(teams.visible_owners(owner))
             _update(job_id, progress=5, step=f'База загружена: {len(store)} записей')
         elif compare:
             _update(job_id, progress=5, step='Сравнение с базой отключено')
@@ -2764,7 +2840,7 @@ def _process_job(job_id: str, tmp_dir: str, threshold: float | None,
         _update(job_id, progress=88, step='Генерация HTML-отчёта…')
         html = generate_html_report(
             reports, historical, text_plag, img_plag, threshold, job_id=job_id,
-            weights=weights, scale=scale
+            weights=weights, scale=scale, section_label=live_job.get('section_at_run', '')
         )
         archive = live_job.get('save_memory', True)
         _update(job_id, progress=95, step=('Сохранение отпечатков в базу…' if archive
@@ -2822,6 +2898,98 @@ def api_health():
     return jsonify({'ok': True, 'weasyprint': WEASYPRINT_OK, 'db': db.DB_ENABLED})
 
 
+@api.get('/sections')
+@api_auth_required
+def api_sections():
+    return jsonify(sections.options(sections.load(g.user['login'])))
+
+
+def _section_fields():
+    body = request.get_json(silent=True) if request.is_json else request.form
+    if not isinstance(body, dict):
+        abort(400, description='Ожидаются поля раздела.')
+    return body
+
+
+@api.post('/sections')
+@api.patch('/sections/<section_id>')
+@api_auth_required
+@permission_required('run_checks')
+def api_edit_section(section_id=None):
+    owner = g.user['login']
+    form = _section_fields()
+    with jobs_lock:
+        catalog = sections.load(owner)
+        if section_id and section_id not in catalog:
+            abort(404, description='Раздел не найден.')
+        try:
+            item = sections.edit(catalog, owner, form.get('name'), form.get('parent_id', ''), section_id)
+        except ValueError as exc:
+            abort(400, description=str(exc))
+    return jsonify(item), 200 if section_id else 201
+
+
+def _move_checks_locked(owner, records, target, *, old_section=None):
+    """Keep the saved results unchanged and move their fingerprints atomically."""
+    from checker.memory_store import move
+
+    for jid, record in records.items():
+        if jobs.get(jid, {}).get('status') == 'processing':
+            abort(409, description='Дождитесь завершения проверки.')
+        records[jid] = _mark_if_stale(jid, record, _locked=True)
+        if records[jid].get('status') == 'processing':
+            abort(409, description='Дождитесь завершения проверки.')
+    with sqlmigrate.transaction():
+        for jid, record in records.items():
+            if target:
+                record['section_id'] = target
+            else:
+                record.pop('section_id', None)
+            job_store.save(jid, record)
+            if not old_section:
+                move(owner, target, job_id=jid)
+        if old_section:
+            # Also unfile fingerprints whose job has already expired.
+            move(owner, '', old_section=old_section)
+            sections.delete(old_section)
+    for jid in records:
+        jobs.pop(jid, None)
+
+
+@api.delete('/sections/<section_id>')
+@api_auth_required
+@permission_required('run_checks')
+def api_delete_section(section_id):
+    owner = g.user['login']
+    with jobs_lock:
+        catalog = sections.load(owner)
+        if section_id not in catalog:
+            abort(404, description='Раздел не найден.')
+        if len(sections.scope(catalog, section_id)) > 1:
+            abort(409, description='Сначала удалите вложенные разделы. Проверки сохранятся.')
+        records = job_store.load_all(owner, section_ids={section_id})
+        _move_checks_locked(owner, records, '', old_section=section_id)
+    return jsonify(ok=True)
+
+
+@api.patch('/jobs/<job_id>/section')
+@api_auth_required
+@permission_required('run_checks')
+def api_move_job(job_id):
+    owner = g.user['login']
+    target = _section_fields().get('section_id')
+    if not isinstance(target, str):
+        abort(400, description='Укажите section_id или пустую строку для снятия раздела.')
+    with jobs_lock:
+        record = job_store.get(job_id) if JOB_ID_RE.fullmatch(job_id) else None
+        if not record or not _owns_job(record, g.user):
+            abort(404, description='Проверка не найдена.')
+        if target and target not in sections.load(owner):
+            abort(404, description='Раздел не найден.')
+        _move_checks_locked(owner, {job_id: record}, target)
+    return jsonify(ok=True)
+
+
 @api.route('/jobs', methods=['POST'])
 @api_auth_required
 def api_create_job():
@@ -2854,7 +3022,7 @@ def api_create_job():
 @api.route('/jobs', methods=['GET'])
 @api_auth_required
 def api_list_jobs():
-    return jsonify(_all_jobs(g.user))
+    return _list_jobs()
 
 
 @api.route('/jobs', methods=['DELETE'])

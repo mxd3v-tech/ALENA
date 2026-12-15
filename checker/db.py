@@ -41,6 +41,18 @@ SCHEMA = [
     # teacher has an isolated base and an isolated history.
     "ALTER TABLE fingerprints ADD COLUMN IF NOT EXISTS owner TEXT",
     "CREATE INDEX IF NOT EXISTS fingerprints_owner_idx ON fingerprints (owner)",
+    # Отпечатки остаются в разделе даже после удаления проверки из истории.
+    "ALTER TABLE fingerprints ADD COLUMN IF NOT EXISTS section_id TEXT",
+    "CREATE INDEX IF NOT EXISTS fingerprints_section_idx ON fingerprints (section_id)",
+    """
+    CREATE TABLE IF NOT EXISTS sections (
+        section_id TEXT PRIMARY KEY,
+        owner      TEXT NOT NULL,
+        name       TEXT NOT NULL,
+        parent_id  TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS sections_owner_idx ON sections (owner)",
     """
     CREATE TABLE IF NOT EXISTS jobs (
         job_id     TEXT PRIMARY KEY,
@@ -167,7 +179,7 @@ def fp_references_job(job_id: str) -> bool:
                             (job_id,)).fetchone() is not None
 
 
-def fp_load_all(owners=None, *, keys=None) -> dict:
+def fp_load_all(owners=None, *, keys=None, section_ids=None) -> dict:
     """All fingerprints, or only those belonging to the given owners.
 
     `owners` – список логинов: у преподавателя в группе видимая база это его
@@ -175,7 +187,7 @@ def fp_load_all(owners=None, *, keys=None) -> dict:
     """
     store = {}
     sql = ("SELECT entry_key, key_base, version, filename, student, "
-           "normalized_text, text_hash, image_data, pages_count, job_id, added_at, owner "
+           "normalized_text, text_hash, image_data, pages_count, job_id, added_at, owner, section_id "
            "FROM fingerprints")
     filters, params = [], []
     if owners is not None:
@@ -186,13 +198,16 @@ def fp_load_all(owners=None, *, keys=None) -> dict:
     if keys is not None:
         filters.append("entry_key = ANY(%s)")
         params.append(list(keys))
+    if section_ids is not None:
+        filters.append("section_id = ANY(%s)")
+        params.append(list(section_ids))
     if filters:
         sql += " WHERE " + " AND ".join(filters)
     with _conn() as conn, conn.cursor() as cur:
         cur.execute(sql, params)
         for (entry_key, key_base, version, filename, student, normalized_text,
              text_hash, image_data, pages_count, job_id, added_at,
-             row_owner) in cur.fetchall():
+             row_owner, section_id) in cur.fetchall():
             store[entry_key] = {
                 'key_base':        key_base,
                 'version':         version,
@@ -206,6 +221,8 @@ def fp_load_all(owners=None, *, keys=None) -> dict:
                 'added_at':        added_at or '',
                 'owner':           row_owner or '',
             }
+            if section_id:
+                store[entry_key]['section_id'] = section_id
     return store
 
 
@@ -220,8 +237,8 @@ def fp_upsert_many(store: dict) -> None:
                 INSERT INTO fingerprints
                   (entry_key, key_base, version, filename, student,
                    normalized_text, text_hash, image_data, pages_count, job_id,
-                   added_at, owner)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                   added_at, owner, section_id)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (entry_key) DO UPDATE SET
                   key_base        = EXCLUDED.key_base,
                   version         = EXCLUDED.version,
@@ -233,14 +250,15 @@ def fp_upsert_many(store: dict) -> None:
                   pages_count     = EXCLUDED.pages_count,
                   job_id          = EXCLUDED.job_id,
                   added_at        = EXCLUDED.added_at,
-                  owner           = EXCLUDED.owner
+                  owner           = EXCLUDED.owner,
+                  section_id      = EXCLUDED.section_id
                 """,
                 (entry_key, v.get('key_base', ''), v.get('version', 1),
                  v.get('filename', ''), Json(v.get('student', {})),
                   v.get('normalized_text', ''), v.get('text_hash', ''),
                   Json(v.get('image_data', [])),
                  v.get('pages_count', 0), v.get('job_id', ''),
-                 v.get('added_at', ''), v.get('owner', '')),
+                 v.get('added_at', ''), v.get('owner', ''), v.get('section_id')),
             )
 
 
@@ -267,15 +285,25 @@ def fp_insert_batch(prepared: list) -> list:
                 f'{key_base}|v{version}', key_base, version, entry['filename'],
                 Json(entry['student']), entry['normalized_text'], entry['text_hash'],
                 Json(entry['image_data']), entry['pages_count'], entry['job_id'],
-                entry['added_at'], entry['owner'],
+                entry['added_at'], entry['owner'], entry.get('section_id'),
             ))
         cur.executemany("""
             INSERT INTO fingerprints
               (entry_key, key_base, version, filename, student, normalized_text,
-               text_hash, image_data, pages_count, job_id, added_at, owner)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+               text_hash, image_data, pages_count, job_id, added_at, owner, section_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """, records)
     return versions
+
+
+def fp_move(owner, section_id, *, job_id=None, old_section=None):
+    with _conn() as conn:
+        if job_id is not None:
+            conn.execute("UPDATE fingerprints SET section_id = %s WHERE owner = %s AND job_id = %s",
+                         (section_id or None, owner, job_id))
+        else:
+            conn.execute("UPDATE fingerprints SET section_id = %s WHERE owner = %s AND section_id = %s",
+                         (section_id or None, owner, old_section))
 
 
 def fp_clear(owner=None) -> int:
@@ -322,14 +350,19 @@ def jobs_save(job_id: str, data: dict) -> None:
         )
 
 
-def jobs_load_all(owner=None) -> dict:
-    """Job history – all of it, or only the jobs started by `owner`."""
+def jobs_load_all(owner=None, *, section_ids=None) -> dict:
+    """Fetch summaries only for the selected history."""
     out = {}
     sql = "SELECT job_id, data FROM jobs"
-    params = ()
+    filters, params = [], []
     if owner is not None:
-        sql += " WHERE data->>'owner' = %s"
-        params = (owner,)
+        filters.append("data->>'owner' = %s")
+        params.append(owner)
+    if section_ids is not None:
+        filters.append("COALESCE(data->>'section_id', '') = ANY(%s)")
+        params.append(list(section_ids))
+    if filters:
+        sql += " WHERE " + " AND ".join(filters)
     sql += " ORDER BY created_at"
     with _conn() as conn, conn.cursor() as cur:
         cur.execute(sql, params)
@@ -440,10 +473,11 @@ def users_login_in_history(login: str) -> bool:
         cur.execute("""
             SELECT EXISTS (SELECT FROM jobs WHERE data->>'owner' = %s)
                 OR EXISTS (SELECT FROM fingerprints WHERE owner = %s)
+                OR EXISTS (SELECT FROM sections WHERE owner = %s)
                 OR EXISTS (SELECT FROM teams WHERE members ? %s)
                 OR EXISTS (SELECT FROM login_events WHERE login = %s
                            AND reason IS DISTINCT FROM 'учётной записи не существует')
-            """, (login, login, login, login))
+            """, (login, login, login, login, login))
         return cur.fetchone()[0]
 
 
@@ -451,6 +485,34 @@ def users_delete(login: str) -> bool:
     with _conn() as conn, conn.cursor() as cur:
         cur.execute("DELETE FROM users WHERE login = %s", (login,))
         return cur.rowcount > 0
+
+
+SECTION_COLS = ('section_id', 'owner', 'name', 'parent_id')
+
+
+def sections_load_all(owner=None):
+    sql = "SELECT section_id, owner, name, parent_id FROM sections"
+    with _conn() as conn:
+        rows = (conn.execute(sql) if owner is None
+                else conn.execute(sql + " WHERE owner = %s", (owner,)))
+        return {row[0]: dict(zip(SECTION_COLS, row)) for row in rows}
+
+
+def sections_save(records, *, replace=False):
+    with _conn() as conn, conn.cursor() as cur:
+        if replace:
+            cur.execute("DELETE FROM sections")
+        cur.executemany("""
+            INSERT INTO sections (section_id, owner, name, parent_id)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (section_id) DO UPDATE SET name = EXCLUDED.name
+            WHERE sections.owner = EXCLUDED.owner
+        """, [tuple(row[c] for c in SECTION_COLS) for row in records])
+
+
+def sections_delete(section_id):
+    with _conn() as conn:
+        conn.execute("DELETE FROM sections WHERE section_id = %s", (section_id,))
 
 
 TEAM_COLS = ('team_id', 'name', 'members', 'created_at')

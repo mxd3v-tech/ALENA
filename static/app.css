@@ -417,6 +417,32 @@ a:focus-visible { border-radius: 2px; }
 .job-group { font-weight: 700; font-size: var(--text-14); margin-left: auto; }
 .job-meta { display: flex; align-items: center; gap: var(--space-3); margin-top: var(--space-1); font-size: var(--text-12); color: var(--muted); }
 .job-meta .mono { color: var(--ink); font-weight: 600; }
+.job-section {
+  display: block; margin-top: var(--space-1); color: var(--brand);
+  font-size: var(--text-12); font-weight: 600; overflow-wrap: anywhere;
+}
+.detail-facts > span { overflow-wrap: anywhere; }
+
+/* Выбор дисциплины или задания */
+.section-picker { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.section-picker > label {
+  display: flex; align-items: center; gap: var(--space-2);
+  font-size: var(--text-13); font-weight: 600;
+}
+.section-picker > label svg { width: 18px; height: 18px; color: var(--brand); }
+.section-picker .field { flex: 1 1 180px; min-width: 0; }
+.section-picker select { text-overflow: ellipsis; }
+#checks-screen .section-picker { margin-bottom: var(--space-4); }
+#checks-screen .section-picker .field { max-width: 440px; }
+#section-start { margin-left: auto; }
+#upload-form .section-picker .field { order: 1; flex-basis: 100%; }
+#upload-form #section-create { margin-left: auto; }
+#section-hint { margin: var(--space-2) 0 var(--space-4); }
+#section-error { color: var(--danger); margin: 0; }
+#checks-screen .btn[hidden], #section-dialog [hidden] { display: none; }
+#section-dialog { margin: auto; padding: 0; color: var(--ink); width: min(460px, 92vw); }
+#section-dialog::backdrop { background: rgba(11,15,12,.5); }
+#modal-title { overflow-wrap: anywhere; }
 
 /* Статусные чипы – цвет, значок и подпись вместе. Форма из образца:
    таблетка, 12px, вес 500. */
@@ -764,3 +790,9 @@ details.violations[open] > summary::before { transform: rotate(90deg); }
   .detail-head, .meters, details.violations > summary, .fold-head { padding-left: var(--space-4); padding-right: var(--space-4); }
 }
 @media (min-width: 861px) { .burger { display: none; } }
+@media (max-width: 620px) {
+  .section-picker .field { flex-basis: calc(100% - 100px); }
+  #section-start { margin-left: 0; order: 1; }
+  #section-rename, #section-delete { order: 2; }
+  #checks-screen .section-picker .btn { flex: 1 1 40%; padding-inline: var(--space-1); }
+}

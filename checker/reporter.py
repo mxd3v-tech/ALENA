@@ -944,7 +944,7 @@ def generate_html_report(reports: list, historical: list,
                          text_plagiarism: dict, image_plagiarism: dict,
                          threshold: float | None = 0.6, job_id: str = '',
                          weights: dict = None,
-                         scale: int = grading.DEFAULT_SCALE) -> str:
+                         scale: int = grading.DEFAULT_SCALE, section_label: str = '') -> str:
     """
     Generate a self-contained HTML report.
 
@@ -956,6 +956,7 @@ def generate_html_report(reports: list, historical: list,
         weights: «процент использования» критериев для рекомендуемой оценки
         scale: шкала оценки (100 – проценты)
         job_id: идентификатор проверки для уникальных якорей и ссылки экспорта
+        section_label: путь к разделу на момент запуска
     """
     now      = datetime.now().strftime('%d.%m.%Y %H:%M')
     n        = len(reports)
@@ -1172,6 +1173,9 @@ def generate_html_report(reports: list, historical: list,
     <div class="stat-num">{flagged_img}</div>
     <div class="stat-lbl">С дубликатами изображений</div>
   </div>'''
+
+    if section_label:
+        mode_label += f'<br>Раздел при запуске — <b>{_esc(section_label)}</b>'
 
     if job_id:
         dl_btn = f'<a href="/export/{_esc(job_id)}" class="print-btn">&#11015; Скачать PDF</a>'

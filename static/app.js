@@ -445,7 +445,96 @@
 
   /* ── Экран «Проверки» ── */
 
+  /* Разделы проверок. Форма создания общая для истории и загрузки. */
+  const sectionSelect = $('#section-select');
+  const sectionId = () => sectionSelect.value === 'all' ? '' : sectionSelect.value;
+  const newCheckUrl = id => id ? '/new?section_id=' + encodeURIComponent(id) : '/new';
+  const sectionUrl = (id, jobId) => {
+    const url = new URL('/', window.location.origin);
+    if (id !== 'all') url.searchParams.set('section_id', id);
+    if (jobId) url.searchParams.set('job', jobId);
+    return url;
+  };
+  const changeSection = (url, method, data) => requestJson(url, {
+    method, headers: { 'X-CSRF-Token': CSRF, 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+
+  function initSectionEditor() {
+    const dialog = $('#section-dialog');
+    const name = $('#section-name');
+    const parent = $('#section-parent');
+    const save = $('#section-save');
+    const error = $('#section-error');
+    let editing = '';
+
+    function openEditor(rename) {
+      const current = sectionSelect.selectedOptions[0];
+      editing = rename ? sectionId() : '';
+      $('#section-title').textContent = editing ? 'Переименовать раздел' : 'Новый раздел';
+      save.textContent = editing ? 'Сохранить' : 'Создать';
+      name.value = editing ? current.dataset.name : '';
+      parent.replaceChildren(new Option('Не вкладывать', ''));
+      for (const option of sectionSelect.options) {
+        if (option.dataset.parent === '') parent.add(new Option(option.text, option.value));
+      }
+      parent.value = current.dataset.parent || sectionId();
+      $('#section-parent-field').hidden = !!editing || parent.options.length === 1;
+      error.hidden = true;
+      dialog.showModal();
+      name.select();
+    }
+
+    $('#section-create').onclick = () => openEditor(false);
+    if ($('#section-rename')) $('#section-rename').onclick = () => openEditor(true);
+    $('#section-cancel').onclick = () => dialog.close();
+    $('#section-form').onsubmit = async event => {
+      event.preventDefault();
+      if (save.disabled) return;
+      save.disabled = true;
+      error.hidden = true;
+      try {
+        const row = await changeSection('/api/v1/sections' + (editing ? '/' + editing : ''),
+          editing ? 'PATCH' : 'POST', { name: name.value, parent_id: parent.value });
+        if (checksRoot) {
+          window.location.assign(sectionUrl(row.section_id));
+          return;
+        }
+        // Сохраняем уже выбранные файлы и параметры проверки.
+        const option = new Option(row.label, row.section_id, false, true);
+        option.dataset.parent = row.parent_id;
+        option.dataset.name = row.name;
+        sectionSelect.add(option);
+        sectionSelect.dispatchEvent(new Event('change'));
+        dialog.close();
+      } catch (err) {
+        error.textContent = err.message;
+        error.hidden = false;
+        name.focus();
+      } finally {
+        save.disabled = false;
+      }
+    };
+
+    const remove = $('#section-delete');
+    if (remove) remove.onclick = () => {
+      const current = sectionSelect.selectedOptions[0];
+      confirmAction({
+        title: 'Удалить раздел «' + current.text + '»?',
+        sub: 'Проверки и отпечатки перейдут в «Без раздела». Готовые отчёты сохранятся.',
+        okText: 'Удалить раздел', danger: true,
+        onOk: async () => {
+          try {
+            await changeSection('/api/v1/sections/' + current.value, 'DELETE');
+            window.location.assign(sectionUrl(current.dataset.parent || 'all'));
+          } catch (err) { toast(err.message); }
+        },
+      });
+    };
+  }
+
   const checksRoot = $('#checks-screen');
+  if ($('#section-dialog')) initSectionEditor();
   if (checksRoot) initChecks();
 
   function batchGroups(s) {
@@ -461,6 +550,7 @@
     const canDelete = checksRoot.dataset.canDelete === '1';
     const canDeleteAll = checksRoot.dataset.canDeleteAll === '1';
     const login = checksRoot.dataset.login || '';
+    const canOrganize = !!$('#section-create');
     let records = {};
     let selected = new URLSearchParams(window.location.search).get('job');
     let query = '';
@@ -478,6 +568,7 @@
       const qd = q.replace(/[/-]/g, '.');
       return list.filter(j =>
         j.id.includes(q) ||
+        (j.section_label || '').toLowerCase().includes(q) ||
         standardLabel(j).toLowerCase().includes(q) ||
         batchGroups(j.summary || {}).some(group => group.toLowerCase().includes(q)) ||
         stampForms(j.created_at).some(f => f.includes(qd)) ||
@@ -491,14 +582,16 @@
       const request = ++lastRequest;
       const notice = $('#jobs-load-status');
       try {
-        const data = await requestJson('/jobs');
+        const filter = sectionSelect.value;
+        const data = await requestJson(filter === 'all' ? '/jobs'
+          : '/jobs?section_id=' + encodeURIComponent(filter));
         if (request !== lastRequest) return;
         records = data;
       } catch (err) {
         if (request !== lastRequest) return;
         notice.hidden = false;
         notice.textContent = err.message;
-        if (accessDenied(err)) {
+        if (accessDenied(err) || err.status === 404) {
           records = {};
           render();
         } else {
@@ -517,11 +610,13 @@
     function render() {
       const list = visible();
       const ul = $('#job-list');
-      setNavCount(Object.keys(records).length);
+      if (sectionSelect.value === 'all') setNavCount(Object.keys(records).length);
 
       if (!list.length) {
         ul.innerHTML = '<li class="empty">' + (query
           ? 'Ничего не найдено. Измените запрос.'
+          : sectionId() ? 'В этом разделе пока нет проверок.'
+          : sectionSelect.value === '' ? 'Нет проверок без раздела.'
           : 'Проверок пока нет. Начните с кнопки «Новая проверка».') + '</li>';
         $('#detail-pane').innerHTML = '<div class="empty">Выберите проверку в списке слева.</div>';
         renderTiles(list);
@@ -546,6 +641,7 @@
               <span class="job-id mono">${jobLabel(j.id)}</span>
               <span class="job-group">${esc(batchGroups(s).join(', ') || standardLabel(j))}</span>
             </span>
+            ${j.section_label ? `<span class="job-section">${esc(j.section_label)}</span>` : ''}
             <span class="job-meta">
               <span class="mono">${j.total || 0}</span> ${plural(j.total || 0, ['файл', 'файла', 'файлов'])}
               ${j.mode === 'gost_only' ? '· Только ГОСТ'
@@ -613,6 +709,9 @@
               ? ['документ', 'документа', 'документов'] : ['отчёт', 'отчёта', 'отчётов'])}</span>
             <span><b class="mono">${esc(j.created_at || '')}</b></span>
             ${j.owner_fio ? `<span>Преподаватель: <b>${esc(j.owner_fio)}</b></span>` : ''}
+            ${j.section_label ? `<span>Раздел — <b>${esc(j.section_label)}</b></span>` : ''}
+            ${j.section_at_run && j.section_at_run !== j.section_label
+              ? `<span>При запуске — ${esc(j.section_at_run)}</span>` : ''}
             <span>${compare ? 'Заимствования и ГОСТ' : 'Только ГОСТ'}</span>
             ${ord ? `<span>${j.save_memory ? 'С сохранением в базе' : 'Без записи в базу заимствований'}</span>` : ''}
             ${compare ? `<span>Порог: <b class="mono">${thr}%</b></span>` : ''}
@@ -624,6 +723,8 @@
               <button class="btn" id="fb-all">${ord ? 'Отзывы по документам' : 'Отзывы студентам'}</button>` : ''}
             ${j.status === 'processing' && ownsJob
               ? `<button class="btn danger" data-stop="${esc(j.id)}">Прервать проверку</button>` : ''}
+            ${canOrganize && ownsJob && j.status !== 'processing' && sectionSelect.options.length > 2
+              ? `<button class="btn" type="button" data-move="${esc(j.id)}">Переместить</button>` : ''}
             ${mayDeleteJob ? `<button class="btn danger" data-del="${esc(j.id)}"
               ${j.status === 'processing' ? 'disabled title="Дождитесь завершения"' : ''}>Удалить</button>` : ''}
           </div>
@@ -652,7 +753,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7.6v.1M12 11v5" stroke-linecap="round"/></svg>
               <span><b>Проверка прервана.</b><br>${esc(j.step || '')}</span>
             </div>
-            <div style="margin-top:14px;"><a class="btn primary" href="/new">Загрузить заново</a></div>
+            <div style="margin-top:14px;"><a class="btn primary" href="${newCheckUrl(ownsJob && j.section_id)}">Загрузить заново</a></div>
           </div>`;
         wireDelete(); return;
       }
@@ -664,7 +765,7 @@
               <span style="flex:none;width:16px;height:16px;color:var(--crit)">${ICON.crit}</span>
               <span><b>Проверка не выполнена.</b><br>${esc(j.step || 'Неизвестная ошибка')}</span>
             </div>
-            <div style="margin-top:14px;"><a class="btn primary" href="/new">Загрузить заново</a></div>
+            <div style="margin-top:14px;"><a class="btn primary" href="${newCheckUrl(ownsJob && j.section_id)}">Загрузить заново</a></div>
           </div>`;
         wireDelete(); return;
       }
@@ -901,10 +1002,40 @@
         body: `<p style="margin:0;font-size:13px;">Проверка <b class="mono">${jobLabel(b.dataset.del)}</b></p>`,
         okText: 'Удалить', danger: true,
         onOk: async () => {
-          if (await postAction(`/jobs/${b.dataset.del}/delete`)) { toast('Проверка удалена'); selected = null; load(); }
+          if (await postAction(`/jobs/${b.dataset.del}/delete`)) {
+            toast('Проверка удалена');
+            bumpNavCount(-1);
+            selected = null;
+            load();
+          }
         },
       });
     }
+
+    $('#detail-pane').addEventListener('click', event => {
+      const button = event.target.closest('[data-move]');
+      if (!button) return;
+      const id = button.dataset.move;
+      confirmAction({
+        title: 'Переместить проверку ' + jobLabel(id),
+        sub: 'Вместе с проверкой переместятся сохранённые отпечатки. Результат проверки не изменится.',
+        body: '<div class="field"><label for="move-section">Раздел</label><select id="move-section"></select></div>',
+        okText: 'Переместить',
+        onOk: async () => {
+          const target = $('#move-section').value;
+          try {
+            await changeSection('/api/v1/jobs/' + id + '/section', 'PATCH', { section_id: target });
+            window.location.assign(sectionUrl(target, id));
+          } catch (err) { toast(err.message); }
+        },
+      });
+      const select = $('#move-section');
+      for (const option of sectionSelect.options) {
+        if (option.value !== 'all') select.add(new Option(option.text, option.value));
+      }
+      select.value = records[id].section_id || '';
+      select.focus();
+    });
 
     const search = $('#job-search');
     if (search) search.oninput = e => { query = e.target.value.trim(); render(); };
@@ -936,7 +1067,32 @@
       },
     });
 
-    load();
+    function showSection() {
+      const id = sectionId();
+      const all = sectionSelect.value === 'all';
+      // Массовая очистка всегда затрагивает все разделы.
+      if (clearOwnBtn) clearOwnBtn.hidden = !all;
+      if (clearGlobalBtn) clearGlobalBtn.hidden = !all;
+      $('#t-scope').textContent = all ? (seesAll ? 'по всем преподавателям' : 'ваших')
+        : id ? 'в выбранном разделе' : 'без раздела';
+      if (canOrganize) {
+        $('#section-rename').hidden = !id;
+        $('#section-delete').hidden = !id;
+        $('#section-start').hidden = !id;
+        $('#section-start').href = $('.btn-new').href = newCheckUrl(id);
+      }
+      load();
+    }
+    sectionSelect.onchange = () => {
+      window.history.replaceState(null, '', sectionUrl(sectionSelect.value));
+      selected = null;
+      foldOpen = false;
+      matchOpen.clear();
+      records = {};
+      render();
+      showSection();
+    };
+    showSection();
   }
 
   /* ── Экран «Новая проверка» ── */
@@ -957,6 +1113,26 @@
     const documentType = $('#document-type');
     const isOrd = () => standard.value === ORD_STANDARD;
     const selectedCriteria = () => activeInputs('.gost-cb:checked');
+
+    const defaultMemoryHint = $('#memory-hint').textContent;
+    function updateSection() {
+      const id = sectionId();
+      const nested = sectionSelect.selectedOptions[0]?.dataset.parent;
+      const scope = nested ? 'Сравниваем только с вашими работами по этому заданию.'
+        : 'Сравниваем с вашими работами из раздела и всех вложенных заданий.';
+      const compare = selectedMode() === 'full' && $('#use-memory').checked;
+      $('#section-hint').textContent = id
+        ? (compare ? scope : 'Проверка сохранится в выбранном разделе.')
+        : (compare ? 'Ищем совпадения во всём вашем архиве и у коллег из общих групп.'
+          : 'Создайте раздел для дисциплины или отдельного задания.');
+      $('#memory-hint').textContent = id ? scope : defaultMemoryHint;
+      $('.btn-new').href = newCheckUrl(id);
+    }
+    sectionSelect.onchange = () => {
+      window.history.replaceState(null, '', newCheckUrl(sectionId()));
+      updateSection();
+    };
+    $('#use-memory').onchange = updateSection;
 
     const mb = bytes => (bytes / 1048576).toFixed(1);
     const limitMb = parseInt(uploadForm.dataset.maxMb || '0', 10);
@@ -980,6 +1156,7 @@
       $('#comparison-settings').hidden = !compare;
       thr.disabled = !compare || locked;
       $('#use-memory').disabled = !compare || locked;
+      updateSection();
       updateStart();
     };
     modes.forEach(input => input.addEventListener('change', updateMode));
@@ -1128,6 +1305,7 @@
        на идущую проверку не влияют – а выглядит так, будто влияют. Кнопку
        «Прервать» и показ весов не трогаем: смотреть и останавливать можно. */
     const LOCKABLE = '#file-input,#folder-input,#choose-folder,input[name="mode"],#standard,'
+      + '#section-select,#section-create,'
       + '#grade-scale,#gost-all,#gost-none,#w-equal';
 
     const setLocked = on => {
@@ -1275,6 +1453,10 @@
     let watched = null;
 
     const showRun = j => {
+      $('#run-section').hidden = !j.section_label;
+      $('#run-section').textContent = j.section_label || '';
+      openLink.href = sectionUrl(j.section_id || 'all', watched);
+      openLink.textContent = j.section_id ? 'К проверкам раздела' : 'Ко всем проверкам';
       setBar(UPLOAD_SHARE + (j.progress || 0) * (100 - UPLOAD_SHARE) / 100, j.step || '');
       $$('[data-run-comparison]').forEach(el => { el.hidden = j.mode === 'gost_only'; });
       $('#run-files').textContent = `${j.done_files || 0} / ${j.total || 0}`;
@@ -1285,7 +1467,7 @@
     /* redirect – проверку только что запустили с этой страницы: дождались конца
        и ушли к результату. Восстановленную после перезагрузки никуда не уводим,
        иначе набранная рядом следующая партия пропала бы. */
-    const watch = (jobId, redirect) => {
+    const watch = (jobId, redirect, nextSection = sectionId()) => {
       watched = jobId;
       runHint.hidden = false;
       runHint.textContent = 'Страницу можно закрыть. Проверка продолжится на сервере, результат появится в списке проверок.';
@@ -1297,9 +1479,10 @@
 
       const finish = j => {
         watched = null;
-        if (redirect) { window.location.href = '/?job=' + encodeURIComponent(jobId); return; }
+        if (redirect) { window.location.href = sectionUrl(j.section_id || 'all', jobId); return; }
         // Согласие на сохранение прошлой партии не переносим на новую.
         $('#save-memory').checked = false;
+        sectionSelect.value = nextSection;
         setLocked(false);
         runHint.hidden = true;
         cancelBtn.hidden = true;
@@ -1324,6 +1507,7 @@
           if (watched !== jobId) return;
           if (err.status === 404 || accessDenied(err)) {
             watched = null;
+            sectionSelect.value = nextSection;
             setLocked(false);
             cancelBtn.hidden = true;
             runHint.hidden = true;
@@ -1358,6 +1542,10 @@
       }
       if (!list.length || watched || locked) return;
       modes.forEach(input => { input.checked = input.value === (list[0].mode || 'full'); });
+      // Преподаватель мог открыть форму из другого раздела для следующей партии.
+      const nextSection = sectionId();
+      sectionSelect.value = list[0].section_id || '';
+      $('#use-memory').checked = list[0].mode === 'gost_only' || list[0].use_memory !== false;
       standard.value = list[0].standard || '7.32-2017';
       if (isOrd()) {
         documentType.value = list[0].document_type || 'generic';
@@ -1365,7 +1553,7 @@
         $('#save-memory').checked = !!list[0].save_memory;
       }
       showRun(list[0]);
-      watch(list[0].job_id, false);
+      watch(list[0].job_id, false, nextSection);
     };
     restore();
 
@@ -1411,6 +1599,7 @@
         return;
       }
       data.append('mode', mode);
+      data.append('section_id', sectionId());
       data.append('standard', standard.value);
       if (isOrd()) {
         data.append('document_type', documentType.value);
@@ -1430,7 +1619,8 @@
       watched = null;
       aborting = false;
       panel.hidden = false;
-      showRun({mode});
+      showRun({mode, section_id: sectionId(),
+               section_label: sectionId() ? sectionSelect.selectedOptions[0].text : ''});
       /* Кнопка запуска – внизу длинной формы, а лист ожидания появляется
          вверху. Без прокрутки казалось бы, что нажатие ничего не сделало.
          Прокручивается не окно, а .scroll: у .app высота в экран. */

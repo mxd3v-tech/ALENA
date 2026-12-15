@@ -67,7 +67,7 @@ def _owners(owner):
     return {owner} if isinstance(owner, str) else set(owner)
 
 
-def load_store(owner=None) -> dict:
+def load_store(owner=None, *, section_ids=None) -> dict:
     """Fingerprints visible to `owner`, or the whole base when owner is None.
 
     `owner` – логин или список логинов. Преподаватель вне групп видит только
@@ -76,11 +76,36 @@ def load_store(owner=None) -> dict:
     """
     owners = _owners(owner)
     if db.DB_ENABLED:
-        return db.fp_load_all(None if owners is None else sorted(owners))
+        return db.fp_load_all(None if owners is None else sorted(owners), section_ids=section_ids)
     store = _read_all()
-    if owners is None:
+    if owners is None and section_ids is None:
         return store
-    return {k: v for k, v in store.items() if v.get('owner', '') in owners}
+    return {k: v for k, v in store.items()
+            if (owners is None or v.get('owner', '') in owners)
+            and (section_ids is None or v.get('section_id') in section_ids)}
+
+
+def move(owner, section_id, *, job_id=None, old_section=None):
+    """Move a job's fingerprints, or unfile a section including retained fingerprints."""
+    if (job_id is None) == (old_section is None):
+        raise ValueError('Укажите проверку или исходный раздел.')
+    if db.DB_ENABLED:
+        db.fp_move(owner, section_id, job_id=job_id, old_section=old_section)
+        return
+    field, value = ('job_id', job_id) if job_id is not None else ('section_id', old_section)
+    with _lock:
+        store = _read_all()
+        changed = False
+        for row in store.values():
+            if row.get('owner') != owner or row.get(field) != value:
+                continue
+            if section_id:
+                row['section_id'] = section_id
+            else:
+                row.pop('section_id', None)
+            changed = True
+        if changed:
+            _write_all(store)
 
 
 def save_store(store: dict) -> None:
@@ -139,6 +164,7 @@ def get_summary(store: dict) -> list:
             'added_at':    v.get('added_at', ''),
             'job_id':      v.get('job_id', ''),
             'owner':       v.get('owner', ''),
+            'section_id':  v.get('section_id', ''),
         })
     def _parse_dt(s):
         try:
@@ -294,7 +320,7 @@ def _entry_for(report: dict, job_id: str, owner: str) -> tuple:
     return key_base, entry
 
 
-def add_reports(reports: list, job_id: str, owner: str = '') -> list:
+def add_reports(reports: list, job_id: str, owner: str = '', *, section_id='') -> list:
     """Записать партию работ в базу отпечатков и вернуть присвоенные номера
     версий (v1, v2, …) в порядке работ.
 
@@ -309,6 +335,9 @@ def add_reports(reports: list, job_id: str, owner: str = '') -> list:
     prepared = [_entry_for(report, job_id, owner) for report in reports]
     if not prepared:
         return []
+    if section_id:
+        for _, entry in prepared:
+            entry['section_id'] = section_id
 
     if db.DB_ENABLED:
         return db.fp_insert_batch(prepared)

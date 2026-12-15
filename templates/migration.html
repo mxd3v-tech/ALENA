@@ -16,6 +16,7 @@
                 {{ 'PostgreSQL' if db_enabled else 'JSON-файлы в папке memory/' }}</span></td></tr>
             <tr><td>Учётные записи</td><td class="act num mono">{{ counts.users }}</td></tr>
             <tr><td>Проверки в истории</td><td class="act num mono">{{ counts.jobs }}</td></tr>
+            <tr><td>Разделы проверок</td><td class="act num mono">{{ counts.sections }}</td></tr>
             <tr><td>Отпечатки работ</td><td class="act num mono">{{ counts.fingerprints }}</td></tr>
             <tr><td>Записи журнала входов</td><td class="act num mono">{{ counts.login_events }}</td></tr>
             <tr><td>Группы преподавателей</td><td class="act num mono">{{ counts.teams }}</td></tr>
@@ -34,7 +35,7 @@
       <div class="section-head"><h2>Выгрузка</h2></div>
       <div class="section-body">
         <p class="hint" style="margin:0 0 12px;">Файл <span class="mono">.sql</span> содержит
-          схему таблиц, учётные записи, группы преподавателей, историю проверок, отпечатки,
+          схему таблиц, учётные записи, группы преподавателей, разделы, историю проверок, отпечатки,
           журнал входов и настройки. Для переноса между JSON и PostgreSQL используйте
           форму «Восстановление данных». Прямое выполнение дампа через
           <span class="mono">psql</span> заменит данные в таблицах приложения.</p>

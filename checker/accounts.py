@@ -202,9 +202,9 @@ def login_in_history(login: str) -> bool:
     """Legacy versions physically removed accounts but kept their ownership."""
     if db.DB_ENABLED:
         return db.users_login_in_history(login)
-    from checker import job_store, memory_store, teams
+    from checker import job_store, memory_store, sections, teams
     return bool(job_store.count(login) or memory_store.load_store(login)
-                or teams.teams_of(login)
+                or teams.teams_of(login) or sections.load(login)
                 or any(e.get('reason') != 'учётной записи не существует'
                        for e in recent_logins(None, login)))
 

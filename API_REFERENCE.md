@@ -12,7 +12,7 @@ Successful requests return JSON except for HTML reports and PDF exports.
   `AU_API_KEY` is assigned to the first administrator only during bootstrap.
 - **Browser session.** Use a valid session cookie after completing any
   required password change. This method does not require `use_api`. For
-  `POST` and `DELETE`, pass the session token from `<meta name="csrf-token">`
+  `POST`, `PATCH` and `DELETE`, pass the session token from `<meta name="csrf-token">`
   in the `X-CSRF-Token` header or the `csrf_token` form field. A missing or
   invalid token returns HTTP `403` with the following body.
 
@@ -46,7 +46,8 @@ rules apply to both roles, `teacher` and `admin`.
 |---|---|---|
 | List or read jobs, HTML and PDF | Own jobs | All jobs |
 | List fingerprint metadata via `GET /memory` | Own entries and colleagues in shared teacher groups | All entries |
-| Compare against stored work in a full check | Own entries and colleagues in shared teacher groups | No change |
+| Compare without a section | Own entries and colleagues in shared teacher groups | No change |
+| Compare within a section | Own entries in that section and its assignments | No change |
 
 Administrators manage teacher groups at `/admin/teams`. Group membership
 alone grants no access to colleagues' job history. Reviewing a job outside
@@ -56,7 +57,7 @@ the caller's scope returns HTTP `403`.
 { "error": "Эта проверка принадлежит другому преподавателю." }
 ```
 
-- `run_checks` allows `POST /jobs`. Revoking it leaves read access intact.
+- `run_checks` allows starting checks, managing personal sections and moving own jobs. Revoking it leaves read access intact.
 - Only a job's owner can cancel it. No deletion permission is required.
 - `delete_own` covers the caller's own jobs and bulk cleanup of their own data.
 - The `admin` role and `delete_all` together allow deletion of other teachers'
@@ -82,6 +83,34 @@ route outside the API returns only `{"ok": true}`.
 { "ok": true, "weasyprint": true, "db": true }
 ```
 
+### Personal sections
+
+Use `GET /sections` to list the caller's own sections, including empty ones.
+Write operations require `run_checks` and act only on the caller's own data.
+Send JSON or form fields.
+
+| Method and path | Request and result |
+|---|---|
+| `POST /sections` | Send `name` and optionally `parent_id` for an assignment inside a top-level section. Returns the new section with HTTP `201`. |
+| `PATCH /sections/<section_id>` | Send `name` to rename the section. Returns the updated section. |
+| `DELETE /sections/<section_id>` | Unfiles the jobs and fingerprints, preserving reports. Returns `409` if there are nested sections or running jobs. |
+| `PATCH /jobs/<job_id>/section` | Send `section_id` to move a job with its fingerprints. Use an empty string to unfile it. Returns `409` for a running job. |
+
+Section names contain 1–100 printable characters after whitespace normalization.
+Names must be unique within the same parent and account, ignoring case. Invalid
+names or parents return `400`. Unknown or foreign targets for edits return `404`.
+Moves and deletions return `{"ok": true}`. A section object looks like this.
+
+```json
+{
+  "section_id": "bc67d22188a848cd9a39eed5a6ed405e",
+  "owner": "sokolova",
+  "name": "Базы данных",
+  "parent_id": "",
+  "label": "Базы данных"
+}
+```
+
 ### POST `/jobs`
 Send `multipart/form-data`. Repeat the `files` field for multiple files.
 
@@ -89,6 +118,7 @@ Send `multipart/form-data`. Repeat the `files` field for multiple files.
 |---|---|---|
 | `files` | file(s) | Required. PDF, DOCX, ODT, DOC or ZIP. LibreOffice converts Office documents to PDF. Unsupported names and nested ZIP files are skipped. A document that fails to convert or open gets its own error in the completed job. |
 | `mode` | string | `full` (default) compares text and images and checks the selected criteria. `gost_only` skips both comparisons. |
+| `section_id` | string | File the job and any saved fingerprints in this personal section. With archive comparison enabled, search only the caller's entries here and in its children. Omit or leave empty for the full personal and group archive. An unavailable section returns `400`. |
 | `standard` | string | One standard per batch. Use `7.32-2017` (default) for reports or `7.0.97-2025` for organizational and administrative documents (beta). |
 | `document_type` | string | For `7.0.97-2025` choose `generic` (default), `letter`, `order`, `protocol` (minutes), `act` or `certificate`. |
 | `long_term` | boolean | For `7.0.97-2025`, set to `1` for documents kept over ten years. Raises the minimum left margin from 20 to 30 mm. Defaults to `0`. Application retention is unchanged. |
@@ -166,7 +196,13 @@ ID returned by the API for older jobs too, since their IDs can be longer.
   batch size limit.
 
 ### GET `/jobs`
-List visible jobs keyed by `job_id`. This example uses a one-page test PDF
+List visible jobs keyed by `job_id`. Add `?section_id=<id>` to list a personal
+section and its assignments, or `?section_id=` for unfiled jobs including older
+records. A missing or foreign section returns `404`. Filed jobs include
+`section_id`, `section_label` and `section_parent_id`. Jobs launched in a
+section also retain `section_at_run` after a move or rename.
+
+This example uses a one-page test PDF
 with `gost=S2,F1`, `weights=S2:50,F1:100` and `scale=10`. Only `F1` passed.
 
 ```json
@@ -389,7 +425,8 @@ curl -X DELETE -H "X-API-Key: $KEY" \
 ### GET `/memory`
 List visible fingerprint metadata, newest first. The response omits normalized
 text, image data and the separate text hash. Use the `owner` field to distinguish
-teachers.
+teachers. Section details are visible only for owners whose job history the
+caller can read. An empty `section_id` means unfiled or unavailable.
 
 ```json
 [
@@ -405,7 +442,8 @@ teachers.
     "image_count": 0,
     "added_at": "12.12.2026 14:54",
     "job_id": "5e480",
-    "owner": "sokolova"
+    "owner": "sokolova",
+    "section_id": ""
   }
 ]
 ```
