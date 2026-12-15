@@ -45,6 +45,8 @@ ODT и DOC**. АЛЁНА собирает один автономный HTML-о�
 [v1.1.0](https://github.com/mxd3v-tech/ALENA/releases/tag/v1.1.0).
 Проверка расположения реквизитов бланка (`D13`) появилась в
 [v1.1.1](https://github.com/mxd3v-tech/ALENA/releases/tag/v1.1.1).
+Личные разделы для проверок по дисциплинам и заданиям доступны с
+[v1.1.2](https://github.com/mxd3v-tech/ALENA/releases/tag/v1.1.2).
 
 ---
 
@@ -587,6 +589,8 @@ letter: **A**utomatic **L**ocator of **E**vasion, **N**egligence and
 > [v1.1.0](https://github.com/mxd3v-tech/ALENA/releases/tag/v1.1.0).
 > The advisory letterhead layout check (`D13`) is available starting with
 > [v1.1.1](https://github.com/mxd3v-tech/ALENA/releases/tag/v1.1.1).
+> Personal sections for checks by course and assignment are available starting with
+> [v1.1.2](https://github.com/mxd3v-tech/ALENA/releases/tag/v1.1.2).
 
 ---
 
