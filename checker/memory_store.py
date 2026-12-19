@@ -67,43 +67,56 @@ def _owners(owner):
     return {owner} if isinstance(owner, str) else set(owner)
 
 
-def load_store(owner=None, *, section_ids=None) -> dict:
-    """Fingerprints visible to `owner`, or the whole base when owner is None.
+def load_store(owner=None, *, section_ids=None, include_sections=()) -> dict:
+    """Raw storage filter. Include shared sections in addition to the chosen owners.
 
-    `owner` – логин или список логинов. Преподаватель вне групп видит только
-    себя; состоящий в группе видит ещё и коллег по ней, потому что база группы
-    общая (см. checker/teams.py).
+    section_ids narrows the whole result. Resolve grants in sections.Access first.
     """
     owners = _owners(owner)
     if db.DB_ENABLED:
-        return db.fp_load_all(None if owners is None else sorted(owners), section_ids=section_ids)
+        return db.fp_load_all(None if owners is None else sorted(owners), section_ids=section_ids,
+                              include_sections=include_sections)
     store = _read_all()
     if owners is None and section_ids is None:
         return store
     return {k: v for k, v in store.items()
-            if (owners is None or v.get('owner', '') in owners)
+            if (owners is None or v.get('owner', '') in owners or v.get('section_id') in include_sections)
             and (section_ids is None or v.get('section_id') in section_ids)}
 
 
-def move(owner, section_id, *, job_id=None, old_section=None):
-    """Move a job's fingerprints, or unfile a section including retained fingerprints."""
-    if (job_id is None) == (old_section is None):
-        raise ValueError('Укажите проверку или исходный раздел.')
+def move(owner, section_id, *, job_id):
+    """Move the fingerprints of one check, retaining its owner."""
     if db.DB_ENABLED:
-        db.fp_move(owner, section_id, job_id=job_id, old_section=old_section)
+        db.fp_move(owner, section_id, job_id=job_id)
         return
-    field, value = ('job_id', job_id) if job_id is not None else ('section_id', old_section)
     with _lock:
         store = _read_all()
         changed = False
         for row in store.values():
-            if row.get('owner') != owner or row.get(field) != value:
+            if row.get('owner') != owner or row.get('job_id') != job_id:
                 continue
             if section_id:
                 row['section_id'] = section_id
             else:
                 row.pop('section_id', None)
             changed = True
+        if changed:
+            _write_all(store)
+
+
+def unfile(section_ids, owners=None):
+    """Detach even fingerprints whose original job has expired."""
+    if db.DB_ENABLED:
+        db.fp_unfile(section_ids, owners)
+        return
+    with _lock:
+        store = _read_all()
+        changed = False
+        for row in store.values():
+            if (row.get('section_id') in section_ids
+                    and (owners is None or row.get('owner') in owners)):
+                row.pop('section_id')
+                changed = True
         if changed:
             _write_all(store)
 

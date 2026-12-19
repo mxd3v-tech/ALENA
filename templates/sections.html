@@ -1,0 +1,120 @@
+{% extends "layout.html" %}
+{% from '_sections.html' import editor with context %}
+{% block title %}Разделы{% endblock %}
+{% block heading %}Разделы{% endblock %}
+{% block subheading %}Дисциплины и задания{% endblock %}
+
+{% macro section_row(item, expanded=false) %}
+{% set sid = item.section_id %}
+<div class="catalog-row{% if item.parent_id %} assignment{% endif %}" id="row-{{ sid }}">
+  <div class="catalog-name">
+    {% if not item.parent_id %}
+    {% if editable or children.get(sid) %}
+    <button class="catalog-toggle" type="button" aria-expanded="{{ 'true' if expanded else 'false' }}"
+            aria-controls="tasks-{{ sid }}" aria-label="Задания раздела «{{ item.name }}»">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 6 6 6-6 6"/></svg>
+    </button>
+    {% endif %}
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M3 19V5a1 1 0 0 1 1-1h6l3 3h7a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z"/></svg>
+    {% else %}
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h9l5 5v13H5zM14 3v6h5M8 13h8M8 17h6"/></svg>
+    {% endif %}
+    {% if member %}<a href="{{ url_for('index', section_id=sid) }}">{{ item.name }}</a>{% else %}<span>{{ item.name }}</span>{% endif %}
+  </div>
+  <span class="catalog-count"><span>Мои проверки</span> {{ checks.get(sid, 0) if member else '–' }}</span>
+  <span class="catalog-count"><span>Работ в базе</span> {{ prints.get(sid, 0) }}</span>
+  <div class="catalog-actions">
+    {% if member and can(user, 'run_checks') %}
+    <a class="btn sm" href="{{ url_for('new_check', section_id=sid) }}" aria-label="Проверить в разделе «{{ item.name }}»">Проверить</a>
+    {% endif %}
+    {% if editable %}
+    <button class="icon-btn" type="button" data-rename-section="{{ sid }}" data-name="{{ item.name }}"
+            title="Переименовать" aria-label="Переименовать «{{ item.name }}»">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="m4 16 12-12 4 4L8 20H4zM13 7l4 4"/></svg>
+    </button>
+    <button class="icon-btn" type="button" data-delete-section="{{ sid }}" data-name="{{ item.name }}"
+            title="Удалить раздел" aria-label="Удалить «{{ item.name }}»">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></svg>
+    </button>
+    {% endif %}
+  </div>
+</div>
+{% endmacro %}
+
+{% block content %}
+<div id="section-catalog">
+  <div class="section-bar">
+    <nav class="section-tabs" aria-label="Категории разделов">
+      <a href="{{ url_for('section_catalog') }}" {% if not group_tab %}aria-current="page"{% endif %}>Личные</a>
+      <a href="{{ url_for('section_catalog', tab='groups') }}" {% if group_tab %}aria-current="page"{% endif %}>Групповые</a>
+    </nav>
+    {% if editable %}
+    <button class="btn primary" type="button" id="section-create">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      Создать раздел
+    </button>
+    {% endif %}
+  </div>
+  {% if group_tab and team %}
+  <div class="section-bar">
+    <div class="field">
+      <label for="catalog-team">Группа преподавателей</label>
+      <select id="catalog-team" autocomplete="off">
+        {% for t in section_groups %}
+        <option value="{{ t.team_id }}" {% if t.team_id == team.team_id %}selected{% endif %}>{{ t.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <span class="hint">Участников — {{ team.members|length }}</span>
+    {% if user.role == 'admin' %}<a class="btn sm" href="{{ url_for('admin_teams') }}#group-{{ team.team_id }}">Управление группой</a>{% endif %}
+  </div>
+  {% endif %}
+
+  <div class="section">
+    {% if children %}
+    <div class="catalog-row catalog-heading">
+      <span>Раздел и задание</span><span>Мои проверки</span><span>Работ в базе</span><span></span>
+    </div>
+    {% for item in children[''] %}
+      {% set expanded = loop.first %}
+      {{ section_row(item, expanded) }}
+      {% if editable or children.get(item.section_id) %}
+      <div id="tasks-{{ item.section_id }}" {% if not expanded %}hidden{% endif %}>
+        {% for task in children.get(item.section_id, []) %}{{ section_row(task) }}{% endfor %}
+        {% if editable %}
+        <div class="catalog-add">
+          <button type="button" data-add-task="{{ item.section_id }}">+ Добавить задание</button>
+        </div>
+        {% endif %}
+      </div>
+      {% endif %}
+    {% endfor %}
+    {% elif group_tab and not team %}
+    <div class="empty">
+      {% if user.role == 'admin' %}<a href="{{ url_for('admin_teams') }}">Создайте группу преподавателей</a>, чтобы добавить общие разделы.
+      {% else %}Вы пока не состоите в группах преподавателей. Участников добавляет администратор.{% endif %}
+    </div>
+    {% else %}
+    <div class="empty">
+      {% if editable %}Создайте первый раздел для дисциплины или отдельной работы.
+      {% elif group_tab %}В группе пока нет разделов. Их создаёт администратор или ответственный преподаватель.
+      {% else %}У вас пока нет личных разделов.{% endif %}
+    </div>
+    {% endif %}
+  </div>
+  {% if not group_tab or team %}
+  <p class="hint catalog-help">
+    {% if team %}
+      {% if not member %}Вы управляете структурой как администратор. Для запуска в разделе нужно состоять в группе.
+      {% else %}Участникам доступны общие задания и отпечатки. Членство не открывает чужую историю и HTML-отчёты.{% endif %}
+      {% if team.sharing == 'all' %}Группа обменивается всем архивом участников, включая другие дисциплины.
+      {% else %}Группа обменивается отпечатками только в своих разделах.{% endif %}
+    {% else %}
+      Коллеги по группе не видят названия ваших личных разделов.
+      {% if shares_all %}В группах с обменом всем архивом им доступны и отпечатки этих работ.{% endif %}
+    {% endif %}
+  </p>
+  {% endif %}
+</div>
+{% if editable %}{{ editor() }}{% endif %}
+{% endblock %}

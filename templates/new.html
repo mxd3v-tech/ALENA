@@ -8,7 +8,7 @@
 
 {% block content %}
 {{ editor() }}
-<form id="upload-form" data-max-mb="{{ upload_max_mb }}">
+<form id="upload-form" data-max-mb="{{ upload_max_mb }}" data-shares-all="{{ '1' if shares_all else '0' }}">
   {# Лист ожидания. Проверка идёт на сервере и переживает перезагрузку страницы,
      поэтому панель показывается и при запуске, и когда страницу открыли заново
      при уже идущей проверке. #}
@@ -42,6 +42,11 @@
         <div class="section-body">
           {{ picker() }}
           <p class="hint" id="section-hint" aria-live="polite"></p>
+          <div class="field" id="scope-field">
+            <label for="comparison-scope">Где искать совпадения</label>
+            <select id="comparison-scope" name="comparison_scope" autocomplete="off"></select>
+            <span class="hint" id="memory-hint" aria-live="polite"></span>
+          </div>
           <div class="field">
             <label for="standard">Стандарт оформления</label>
             <select id="standard" name="standard">
@@ -66,7 +71,7 @@
             <label class="check">
               <input type="checkbox" id="save-memory" name="save_memory" autocomplete="off">
               <span><b>Сохранить в базе заимствований</b><br>
-                <span class="hint">Коллеги из ваших групп смогут видеть и выгружать текст и миниатюры изображений.
+                <span class="hint">Отпечатки включают текст и миниатюры изображений.
                   История проверки и HTML-отчёт сохраняются в любом случае.</span></span>
             </label>
           </div>
@@ -110,12 +115,6 @@
             <input type="range" id="threshold" min="10" max="90" step="5" value="{{ threshold }}">
             <span class="hint">Совпадение ниже порога не помечается как заимствование.</span>
           </div>
-          <label class="check" style="margin-top:14px;">
-            <input type="checkbox" id="use-memory" checked>
-            <span><b>Сравнивать с базой отчётов</b><br>
-              <span class="hint" id="memory-hint">Ищем совпадения с работами, которые ранее проверяли вы
-                и коллеги из ваших групп преподавателей.</span></span>
-          </label>
         </div>
       </div>
     </div>

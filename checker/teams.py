@@ -1,19 +1,8 @@
-"""Группы преподавателей – общая база отпечатков на несколько учётных записей.
+"""Groups share sections, or all member fingerprints for legacy groups.
 
-Кафедра ведёт один курс вдвоём-втроём, и работа, сданная одному преподавателю,
-для второго остаётся невидимой: база отпечатков у каждого своя. Группа снимает
-ровно эту стену и только её – поиск заимствований идёт по объединённой базе
-участников, а проверки, отчёты и история остаются личными.
-
-Состав хранится в самой группе, а не в учётной записи: преподаватель состоит в
-скольких угодно группах, и добавление участника не трогает таблицу `users` –
-её столбцы перечислены поимённо в трёх местах (db.USER_COLS, дамп, загрузка
-дампа), и лишнее поле пришлось бы проводить через все.
-
-Backed by PostgreSQL when DATABASE_URL is set, otherwise by a JSON file next to
-the fingerprint store (same fallback strategy as checker/memory_store.py).
+Job ownership and access to HTML reports are independent of membership.
+The catalog and archive enforce the group policy in checker.sections.
 """
-
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -31,10 +20,14 @@ def _read_all() -> dict:
 
 
 def load_teams() -> dict:
-    """Все группы: {team_id: {team_id, name, members, created_at}}."""
+    """Load groups and keep the original sharing policy for pre-section records."""
     if db.DB_ENABLED:
         return db.teams_load_all()
-    return _read_all()
+    groups = _read_all()
+    for group in groups.values():
+        group.setdefault('sharing', 'all')
+        group.setdefault('managers', [])
+    return groups
 
 
 def get_team(team_id: str):
@@ -65,11 +58,16 @@ def delete_team(team_id: str) -> bool:
     return True
 
 
-def create_team(name: str, members=()) -> dict:
+def create_team(name: str, members=(), *, sharing='sections', managers=()) -> dict:
+    if sharing not in ('sections', 'all'):
+        raise ValueError('Неизвестный режим обмена отпечатками.')
+    members = _clean_members(members)
     team = {
         'team_id':    uuid.uuid4().hex[:12],
         'name':       name.strip()[:NAME_MAX],
-        'members':    _clean_members(members),
+        'members':    members,
+        'sharing':    sharing,
+        'managers':   [m for m in _clean_members(managers) if m in members],
         'created_at': datetime.now().strftime('%d.%m.%Y %H:%M'),
     }
     save_team(team)
@@ -88,6 +86,7 @@ def drop_member(login: str) -> int:
     for team in load_teams().values():
         if login in (team.get('members') or []):
             team['members'] = [m for m in team['members'] if m != login]
+            team['managers'] = [m for m in team['managers'] if m != login]
             save_team(team)
             touched += 1
     return touched
@@ -115,11 +114,7 @@ def teams_of(login: str) -> list:
 
 
 def visible_owners(login: str) -> list:
-    """Владельцы отпечатков, доступных этой учётной записи.
-
-    Всегда содержит сам логин: без группы список равен `[login]`, и вызывающий
-    получает ровно прежнюю личную базу.
-    """
+    """Potential owners only. Access to individual records depends on their section."""
     owners = {login}
     for team in teams_of(login):
         owners.update(team.get('members') or [])

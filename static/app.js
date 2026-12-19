@@ -443,9 +443,94 @@
     }).join('');
   }
 
+  /* ── Участники группы преподавателей ── */
+  $$('.team-picker').forEach(picker => {
+    const search = $('input[type="search"]', picker);
+    const results = $('.team-results', picker);
+    const status = $('.team-status', picker);
+    const members = $('.team-members', picker);
+    const count = $('[data-member-count]', picker);
+    const selected = new Set($$('[name="members"]', members).map(el => el.value));
+    let timer, revision = 0;
+
+    function addMember({login, fio}) {
+      if (selected.has(login)) return;
+      const row = $('#team-member-template').content.firstElementChild.cloneNode(true);
+      $('[data-fio]', row).textContent = fio;
+      $('[data-login]', row).textContent = login;
+      $('[name="members"]', row).value = login;
+      const manager = $('[name="managers"]', row);
+      manager.value = login;
+      manager.setAttribute('aria-label', 'Ответственный за разделы — ' + fio);
+      $('[data-remove-member]', row).setAttribute('aria-label', 'Убрать из группы — ' + fio);
+      members.append(row);
+      selected.add(login);
+      count.textContent = selected.size;
+      search.value = '';
+      refresh();
+      search.focus();
+    }
+
+    function refresh() {
+      clearTimeout(timer);
+      const current = ++revision;
+      const query = search.value.trim();
+      results.replaceChildren();
+      status.textContent = '';
+      if (!query) return;
+      timer = setTimeout(async () => {
+        status.textContent = 'Идёт поиск…';
+        try {
+          const data = await requestJson(picker.dataset.searchUrl + '?q=' + encodeURIComponent(query));
+          if (current !== revision) return;
+          for (const user of data.users) {
+            if (selected.has(user.login)) continue;
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'team-result';
+            button.innerHTML = '<span class="team-person"><b>' + esc(user.fio) + '</b> ' +
+              '<span class="mono sub">' + esc(user.login) + '</span></span><span>+ Добавить</span>';
+            button.onclick = () => addMember(user);
+            results.append(button);
+          }
+          if (data.more) status.textContent = 'Много совпадений. Уточните ФИО или логин.';
+          else if (!data.users.length) status.textContent = 'Пользователи не найдены.';
+          else if (!results.childElementCount) status.textContent = 'Все найденные пользователи уже в группе.';
+          else status.textContent = 'Найдено совпадений — ' + results.childElementCount;
+        } catch (err) {
+          if (current === revision) status.textContent = err.message;
+        }
+      }, 200);
+    }
+
+    search.addEventListener('input', refresh);
+    search.addEventListener('keydown', e => {
+      if (e.isComposing || !['Enter', 'ArrowDown'].includes(e.key)) return;
+      e.preventDefault();
+      if (e.key === 'Enter' && results.childElementCount === 1) results.firstElementChild.click();
+      else results.firstElementChild?.focus();
+    });
+    results.addEventListener('keydown', e => {
+      if (e.key === 'ArrowDown') e.target.nextElementSibling?.focus();
+      else if (e.key === 'ArrowUp') (e.target.previousElementSibling || search).focus();
+      else if (e.key === 'Escape') search.focus();
+      else return;
+      e.preventDefault();
+    });
+    members.addEventListener('click', e => {
+      const remove = e.target.closest('[data-remove-member]');
+      if (!remove) return;
+      const row = remove.closest('.team-role');
+      selected.delete($('[name="members"]', row).value);
+      row.remove();
+      count.textContent = selected.size;
+      refresh();
+    });
+  });
+
   /* ── Экран «Проверки» ── */
 
-  /* Разделы проверок. Форма создания общая для истории и загрузки. */
+  /* Разделы проверок. Общий редактор для каталога и загрузки. */
   const sectionSelect = $('#section-select');
   const sectionId = () => sectionSelect.value === 'all' ? '' : sectionSelect.value;
   const newCheckUrl = id => id ? '/new?section_id=' + encodeURIComponent(id) : '/new';
@@ -460,33 +545,65 @@
     body: JSON.stringify(data),
   });
 
+  const catalogRoot = $('#section-catalog');
+  if (catalogRoot) {
+    const group = $('#catalog-team');
+    if (group) group.onchange = () => {
+      window.location.assign('/sections?team_id=' + encodeURIComponent(group.value));
+    };
+    for (const toggle of $$('.catalog-toggle')) {
+      const tasks = document.getElementById(toggle.getAttribute('aria-controls'));
+      const setOpen = open => {
+        tasks.hidden = !open;
+        toggle.setAttribute('aria-expanded', String(open));
+      };
+      toggle.onclick = () => setOpen(tasks.hidden);
+      const target = document.getElementById(location.hash.slice(1));
+      if (target && tasks.contains(target)) {
+        setOpen(true);
+        target.scrollIntoView({ block: 'nearest' });
+      }
+    }
+  }
+
   function initSectionEditor() {
     const dialog = $('#section-dialog');
     const name = $('#section-name');
     const parent = $('#section-parent');
+    const team = $('#section-team');
+    const parents = [...parent.options];
     const save = $('#section-save');
     const error = $('#section-error');
     let editing = '';
 
-    function openEditor(rename) {
-      const current = sectionSelect.selectedOptions[0];
-      editing = rename ? sectionId() : '';
-      $('#section-title').textContent = editing ? 'Переименовать раздел' : 'Новый раздел';
-      save.textContent = editing ? 'Сохранить' : 'Создать';
-      name.value = editing ? current.dataset.name : '';
-      parent.replaceChildren(new Option('Не вкладывать', ''));
-      for (const option of sectionSelect.options) {
-        if (option.dataset.parent === '') parent.add(new Option(option.text, option.value));
-      }
-      parent.value = current.dataset.parent || sectionId();
+    function updateParents() {
+      parent.replaceChildren(...parents.filter(o => !o.value || o.dataset.team === team.value));
+      parent.value = '';
       $('#section-parent-field').hidden = !!editing || parent.options.length === 1;
+    }
+    team.onchange = updateParents;
+
+    function openEditor(renaming, parentId) {
+      editing = renaming?.dataset.renameSection || '';
+      const current = sectionSelect?.selectedOptions[0];
+      if (!catalogRoot) {
+        team.value = current?.dataset.team || '';
+        if (team.selectedIndex < 0) team.value = '';
+      }
+      updateParents();
+      const preferred = parentId || current?.dataset.parent || current?.value;
+      if (preferred && [...parent.options].some(o => o.value === preferred)) parent.value = preferred;
+      $('#section-title').textContent = editing ? 'Переименовать раздел' : parentId ? 'Новое задание' : 'Новый раздел';
+      save.textContent = editing ? 'Сохранить' : 'Создать';
+      name.value = renaming?.dataset.name || '';
       error.hidden = true;
       dialog.showModal();
       name.select();
     }
 
-    $('#section-create').onclick = () => openEditor(false);
-    if ($('#section-rename')) $('#section-rename').onclick = () => openEditor(true);
+    $('#section-create').onclick = () => openEditor();
+    $$('[data-add-task]').forEach(btn => btn.onclick = () => openEditor(null, btn.dataset.addTask));
+    $$('[data-rename-section]').forEach(btn => btn.onclick = () => openEditor(btn));
     $('#section-cancel').onclick = () => dialog.close();
     $('#section-form').onsubmit = async event => {
       event.preventDefault();
@@ -494,16 +611,24 @@
       save.disabled = true;
       error.hidden = true;
       try {
+        const payload = { name: name.value };
+        if (!editing) Object.assign(payload, { parent_id: parent.value, team_id: team.value });
         const row = await changeSection('/api/v1/sections' + (editing ? '/' + editing : ''),
-          editing ? 'PATCH' : 'POST', { name: name.value, parent_id: parent.value });
-        if (checksRoot) {
-          window.location.assign(sectionUrl(row.section_id));
+          editing ? 'PATCH' : 'POST', payload);
+        if (catalogRoot) {
+          window.history.replaceState(null, '', '#row-' + row.section_id);
+          window.location.reload();
           return;
         }
         // Сохраняем уже выбранные файлы и параметры проверки.
         const option = new Option(row.label, row.section_id, false, true);
         option.dataset.parent = row.parent_id;
-        option.dataset.name = row.name;
+        option.dataset.team = row.team_id;
+        if (!row.parent_id) {
+          const course = new Option(row.name, row.section_id);
+          course.dataset.team = row.team_id;
+          parents.push(course);
+        }
         sectionSelect.add(option);
         sectionSelect.dispatchEvent(new Event('change'));
         dialog.close();
@@ -516,21 +641,20 @@
       }
     };
 
-    const remove = $('#section-delete');
-    if (remove) remove.onclick = () => {
-      const current = sectionSelect.selectedOptions[0];
-      confirmAction({
-        title: 'Удалить раздел «' + current.text + '»?',
-        sub: 'Проверки и отпечатки перейдут в «Без раздела». Готовые отчёты сохранятся.',
+    $$('[data-delete-section]').forEach(btn => {
+      btn.onclick = () => confirmAction({
+        title: 'Удалить раздел «' + btn.dataset.name + '»?',
+        sub: (team.value ? 'Для всех участников группы проверки' : 'Проверки')
+          + ' и отпечатки перейдут в «Без раздела». Готовые отчёты сохранятся.',
         okText: 'Удалить раздел', danger: true,
         onOk: async () => {
           try {
-            await changeSection('/api/v1/sections/' + current.value, 'DELETE');
-            window.location.assign(sectionUrl(current.dataset.parent || 'all'));
+            await changeSection('/api/v1/sections/' + btn.dataset.deleteSection, 'DELETE');
+            window.location.reload();
           } catch (err) { toast(err.message); }
         },
       });
-    };
+    });
   }
 
   const checksRoot = $('#checks-screen');
@@ -550,7 +674,7 @@
     const canDelete = checksRoot.dataset.canDelete === '1';
     const canDeleteAll = checksRoot.dataset.canDeleteAll === '1';
     const login = checksRoot.dataset.login || '';
-    const canOrganize = !!$('#section-create');
+    const canOrganize = checksRoot.dataset.canOrganize === '1';
     let records = {};
     let selected = new URLSearchParams(window.location.search).get('job');
     let query = '';
@@ -693,6 +817,12 @@
       const compare = j.mode !== 'gost_only';
       const thr = compare ? (s.threshold ?? j.threshold ?? 60) : null;
       const ownsJob = j.owner === login;
+      const searched = {
+        section: 'выбранный раздел или задание',
+        course: 'вся дисциплина',
+        all: 'вся доступная база',
+        batch: 'только файлы партии',
+      }[j.comparison_scope];
       const mayDeleteJob = (ownsJob && canDelete) || (!ownsJob && canDeleteAll);
 
       const head = `
@@ -713,6 +843,7 @@
             ${j.section_at_run && j.section_at_run !== j.section_label
               ? `<span>При запуске — ${esc(j.section_at_run)}</span>` : ''}
             <span>${compare ? 'Заимствования и ГОСТ' : 'Только ГОСТ'}</span>
+            ${compare && searched ? `<span>Область поиска — ${esc(searched)}</span>` : ''}
             ${ord ? `<span>${j.save_memory ? 'С сохранением в базе' : 'Без записи в базу заимствований'}</span>` : ''}
             ${compare ? `<span>Порог: <b class="mono">${thr}%</b></span>` : ''}
           </div>
@@ -1019,7 +1150,8 @@
       confirmAction({
         title: 'Переместить проверку ' + jobLabel(id),
         sub: 'Вместе с проверкой переместятся сохранённые отпечатки. Результат проверки не изменится.',
-        body: '<div class="field"><label for="move-section">Раздел</label><select id="move-section"></select></div>',
+        body: '<div class="field"><label for="move-section">Раздел</label><select id="move-section"></select>'
+          + '<span class="hint" id="move-visibility" aria-live="polite"></span></div>',
         okText: 'Переместить',
         onOk: async () => {
           const target = $('#move-section').value;
@@ -1031,9 +1163,14 @@
       });
       const select = $('#move-section');
       for (const option of sectionSelect.options) {
-        if (option.value !== 'all') select.add(new Option(option.text, option.value));
+        if (option.value !== 'all') select.add(option.cloneNode(true));
       }
       select.value = records[id].section_id || '';
+      select.onchange = () => {
+        $('#move-visibility').textContent = select.selectedOptions[0]?.dataset.team
+          ? 'Участники выбранной группы получат доступ к сохранённым отпечаткам.' : '';
+      };
+      select.onchange();
       select.focus();
     });
 
@@ -1075,23 +1212,8 @@
       if (clearGlobalBtn) clearGlobalBtn.hidden = !all;
       $('#t-scope').textContent = all ? (seesAll ? 'по всем преподавателям' : 'ваших')
         : id ? 'в выбранном разделе' : 'без раздела';
-      if (canOrganize) {
-        $('#section-rename').hidden = !id;
-        $('#section-delete').hidden = !id;
-        $('#section-start').hidden = !id;
-        $('#section-start').href = $('.btn-new').href = newCheckUrl(id);
-      }
       load();
     }
-    sectionSelect.onchange = () => {
-      window.history.replaceState(null, '', sectionUrl(sectionSelect.value));
-      selected = null;
-      foldOpen = false;
-      matchOpen.clear();
-      records = {};
-      render();
-      showSection();
-    };
     showSection();
   }
 
@@ -1114,25 +1236,49 @@
     const isOrd = () => standard.value === ORD_STANDARD;
     const selectedCriteria = () => activeInputs('.gost-cb:checked');
 
-    const defaultMemoryHint = $('#memory-hint').textContent;
-    function updateSection() {
-      const id = sectionId();
-      const nested = sectionSelect.selectedOptions[0]?.dataset.parent;
-      const scope = nested ? 'Сравниваем только с вашими работами по этому заданию.'
-        : 'Сравниваем с вашими работами из раздела и всех вложенных заданий.';
-      const compare = selectedMode() === 'full' && $('#use-memory').checked;
-      $('#section-hint').textContent = id
-        ? (compare ? scope : 'Проверка сохранится в выбранном разделе.')
-        : (compare ? 'Ищем совпадения во всём вашем архиве и у коллег из общих групп.'
-          : 'Создайте раздел для дисциплины или отдельного задания.');
-      $('#memory-hint').textContent = id ? scope : defaultMemoryHint;
-      $('.btn-new').href = newCheckUrl(id);
+    const comparison = $('#comparison-scope');
+    let preferredScope;
+    function scopeOptions(preferred) {
+      const selected = sectionSelect.selectedOptions[0];
+      const nested = !!selected?.dataset.parent;
+      comparison.replaceChildren();
+      if (sectionId()) {
+        comparison.add(new Option(nested ? 'Только в этом задании' : 'В разделе и всех его заданиях', 'section'));
+        if (nested) comparison.add(new Option('Во всём родительском разделе', 'course'));
+      }
+      comparison.add(new Option('Во всей доступной базе', 'all'));
+      comparison.add(new Option('Только внутри партии', 'batch'));
+      if ([...comparison.options].some(o => o.value === preferred)) comparison.value = preferred;
     }
+    function updateSection() {
+      const selected = sectionSelect.selectedOptions[0];
+      const shared = !!selected?.dataset.team;
+      const full = uploadForm.dataset.sharesAll === '1';
+      const visibility = [];
+      if (sectionId()) visibility.push(selected.text + '.');
+      if (shared) visibility.push('Участники выбранной группы смогут видеть и выгружать сохранённые отпечатки.');
+      if (full) visibility.push('Ваши группы с обменом всем архивом также получат доступ к сохранённым отпечаткам.');
+      if (!shared && !full) visibility.push('Сохранённые отпечатки не будут доступны коллегам по группе.');
+      $('#section-hint').textContent = visibility.join(' ');
+      const source = shared ? 'Работы участников выбранной группы' : 'Ваши работы';
+      $('#memory-hint').textContent = {
+        section: source + (selected?.dataset.parent ? ' по этому заданию.' : ' по разделу и всем вложенным заданиям.'),
+        course: source + ' по всей дисциплине, включая другие задания.',
+        all: 'Ваш архив и доступные по правилам групп работы коллег.',
+        batch: 'Загруженные файлы сравниваются только между собой.',
+      }[comparison.value];
+      $('.btn-new').href = newCheckUrl(sectionId());
+    }
+    scopeOptions();
     sectionSelect.onchange = () => {
       window.history.replaceState(null, '', newCheckUrl(sectionId()));
+      scopeOptions(preferredScope);
       updateSection();
     };
-    $('#use-memory').onchange = updateSection;
+    comparison.onchange = () => {
+      preferredScope = comparison.value;
+      updateSection();
+    };
 
     const mb = bytes => (bytes / 1048576).toFixed(1);
     const limitMb = parseInt(uploadForm.dataset.maxMb || '0', 10);
@@ -1154,8 +1300,9 @@
     const updateMode = () => {
       const compare = selectedMode() === 'full';
       $('#comparison-settings').hidden = !compare;
+      $('#scope-field').hidden = !compare;
       thr.disabled = !compare || locked;
-      $('#use-memory').disabled = !compare || locked;
+      comparison.disabled = !compare || locked;
       updateSection();
       updateStart();
     };
@@ -1483,6 +1630,7 @@
         // Согласие на сохранение прошлой партии не переносим на новую.
         $('#save-memory').checked = false;
         sectionSelect.value = nextSection;
+        scopeOptions();
         setLocked(false);
         runHint.hidden = true;
         cancelBtn.hidden = true;
@@ -1508,6 +1656,7 @@
           if (err.status === 404 || accessDenied(err)) {
             watched = null;
             sectionSelect.value = nextSection;
+            scopeOptions();
             setLocked(false);
             cancelBtn.hidden = true;
             runHint.hidden = true;
@@ -1545,7 +1694,7 @@
       // Преподаватель мог открыть форму из другого раздела для следующей партии.
       const nextSection = sectionId();
       sectionSelect.value = list[0].section_id || '';
-      $('#use-memory').checked = list[0].mode === 'gost_only' || list[0].use_memory !== false;
+      scopeOptions(list[0].comparison_scope || (list[0].use_memory === false ? 'batch' : null));
       standard.value = list[0].standard || '7.32-2017';
       if (isOrd()) {
         documentType.value = list[0].document_type || 'generic';
@@ -1608,7 +1757,7 @@
       }
       if (mode === 'full') {
         data.append('threshold', (thr.value / 100).toFixed(2));
-        data.append('use_memory', $('#use-memory').checked ? '1' : '0');
+        data.append('comparison_scope', comparison.value);
       }
       data.append('gost', criteria.map(c => c.value).join(','));
       data.append('weights', activeInputs('.w-in').map(i => `${i.dataset.code}:${i.value || 0}`).join(','));

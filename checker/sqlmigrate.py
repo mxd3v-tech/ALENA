@@ -344,6 +344,8 @@ def _validate(table, rec):
                      re.fullmatch('[0-9a-f]{64}', job['report_sha256']), 'jobs.report_sha256')
         mode = job.get('mode', 'full')
         _require(mode in ('full', 'gost_only'), 'jobs.mode')
+        _require(job.get('comparison_scope') in (None, 'section', 'course', 'all', 'batch'),
+                 'jobs.comparison_scope')
         standard = job.get('standard', gost.STANDARD)
         _require(standard in (gost.STANDARD, gost_7097.STANDARD), 'jobs.standard')
         _require(isinstance(job.get('standard_label', ''), str), 'jobs.standard_label')
@@ -414,10 +416,16 @@ def _validate(table, rec):
                      (not image.get('thumb') or memory_store.valid_preview(image['thumb'])),
                      'fingerprints.image_data')
     elif table == 'sections':
+        rec.setdefault('team_id', '')  # before group sections
         _require(all(isinstance(rec.get(field), str) for field in db.SECTION_COLS)
-                 and rec['owner'] and sections.ID_RE.fullmatch(rec[key]), 'sections')
+                 and bool(rec['owner']) != bool(rec['team_id'])
+                 and sections.ID_RE.fullmatch(rec[key]), 'sections')
     elif table == 'teams':
+        rec.setdefault('sharing', 'all')
+        rec.setdefault('managers', [])
         _require(isinstance(rec.get('name'), str) and _strings(rec.get('members')), 'teams')
+        _require(rec['sharing'] in ('all', 'sections') and _strings(rec['managers'])
+                 and set(rec['managers']) <= set(rec['members']), 'teams.sharing/managers')
         _require(rec.get('created_at') is None or isinstance(rec['created_at'], str), 'teams.created_at')
     elif table == 'login_events':
         _require(type(rec.get('ok')) is bool, 'login_events.ok')
@@ -472,8 +480,8 @@ class _Staged:
             self.referenced_logins.add(row.get('owner'))
             if row.get('section_id'):
                 self.section_refs.add((row.get('owner'), row['section_id']))
-        elif table == 'sections':
-            self.referenced_logins.add(rec.get('owner'))
+        elif table == 'sections' and rec['owner']:
+            self.referenced_logins.add(rec['owner'])
         elif table == 'teams':
             self.referenced_logins.update(rec['members'])
         elif table == 'login_events' and rec.get('reason') != 'учётной записи не существует':
@@ -675,15 +683,35 @@ def _apply(stage, replace, keep_login):
 
 def _restore_sections(stage, replace):
     current = sections.load()
+    groups = {} if replace else teams.load_teams()
+    for group in stage.rows('teams'):
+        tid = group['team_id']
+        # A merge may update a group but must not silently detach local history.
+        leaving = set(groups.get(tid, {}).get('members', [])) - set(group['members'])
+        if leaving:
+            ids = {sid for sid, row in current.items() if row['team_id'] == tid}
+            if ids:
+                jobs = job_store.load_all(section_ids=ids)
+                _require(not any(job.get('owner') in leaving for job in jobs.values())
+                         and not memory_store.load_store(leaving, section_ids=ids),
+                         'изменение состава группы затрагивает сохранённые работы. '
+                         'Сначала исключите участников в «Группах преподавателей»')
+        groups[tid] = group
     imported = {row['section_id']: row for row in stage.rows('sections')}
     if not replace:
         for key in current.keys() & imported.keys():
             _require(current[key] == imported.pop(key), 'конфликт разделов проверок')
     catalog = imported if replace else current | imported
     sections.validate(catalog)
+    for row in catalog.values():
+        _require(not row['team_id'] or row['team_id'] in groups,
+                 'для группового раздела нужна соответствующая группа преподавателей')
     for owner, key in stage.section_refs:
-        _require(key in catalog and catalog[key]['owner'] == owner,
-                 'раздел не найден или принадлежит другому преподавателю')
+        section = catalog.get(key)
+        _require(section is not None, 'раздел не найден')
+        tid = section['team_id']
+        allowed = owner in groups[tid]['members'] if tid else section['owner'] == owner
+        _require(allowed, 'раздел недоступен владельцу проверки или отпечатка')
     if stage.owner_ids is not None:
         used = {key for _, key in stage.section_refs}
         used |= {catalog[key]['parent_id'] for key in used}

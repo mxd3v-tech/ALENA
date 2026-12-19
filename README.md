@@ -209,38 +209,46 @@ gunicorn --workers=1 --threads=8 --timeout=300 -b 0.0.0.0:5000 app:app
 | Раздел | Что там |
 |---|---|
 | **Проверки** | Загруженные партии, прогресс, отчёты, остановка идущей проверки |
+| **Разделы** | Личные и групповые дисциплины и задания, переход к истории и запуск проверки |
 | **Новая проверка** | Выбор стандарта и режима, загрузка папки или ZIP, критерии ГОСТ и их веса, порог для поиска заимствований |
 | **Обзор** | Сводка: успеваемость, частые нарушения, динамика |
 | **База отчётов** | Отпечатки работ, выгрузка списка в CSV или данных в JSON, удаление записей |
 | **Пользователи** | Учётные записи, права, выдача ключей API |
-| **Группы преподавателей** | Настройка совместного доступа к отпечаткам |
+| **Группы преподавателей** | Участники, ответственные за разделы, правила обмена отпечатками |
 | **Журнал входов** | Попытки входа, экспорт SQL и импорт базы |
 | **Настройки** | Значения по умолчанию, пароли, состояние системы |
 | **Миграция базы** | Перенос данных между JSON и PostgreSQL в обе стороны |
 
 ### Проверки по дисциплинам и заданиям
 
-1. На странице **Проверки** нажмите **Создать раздел** и введите название дисциплины, например «Базы данных».
-2. Для отдельного задания нажмите **Создать раздел** ещё раз. В поле **Вложить в раздел** выберите «Базы данных» и назовите задание, например «Лабораторная № 1». Задание можно создать и без дисциплины.
-3. Выберите раздел и нажмите **Проверить в разделе**. Создать или выбрать раздел можно и в **Новой проверке**, в том числе после выбора файлов.
+1. Откройте **Разделы** в левом меню. На вкладке **Личные** доступны ваши разделы. На вкладке **Групповые** выберите группу преподавателей.
+2. Нажмите **Создать раздел** и введите название дисциплины, например «Базы данных». Раскройте её и нажмите **Добавить задание** для создания «ЛР 1». Отдельное задание можно оставить на верхнем уровне.
+3. Нажмите название для просмотра истории или **Проверить** для запуска в выбранном разделе. В **Новой проверке** раздел можно выбрать или создать и после добавления файлов.
 
-Фильтр истории, сводка на странице **Проверки** и поиск по базе используют один и тот же состав раздела.
+В каталоге число ваших проверок показано отдельно от числа работ в базе для сравнения.
+Отпечатки могут сохраняться после удаления проверки. Счётчики дисциплины и фильтр
+истории по ней включают вложенные задания.
 
-| Выбор при запуске | С какими архивными работами сравниваются текст и изображения |
+В полном режиме выберите **Куда сохранить проверку** и **Где искать совпадения**.
+По умолчанию поиск ограничен выбранным разделом или заданием. Без раздела
+используется вся доступная база. Изменение области поиска не меняет место сохранения.
+
+| Область поиска | С какими работами сравниваются текст и изображения |
 |---|---|
-| Базы данных | С вашими работами по всей дисциплине, включая все вложенные задания |
-| Базы данных / Лабораторная № 1 | Только с вашими работами по этому заданию |
-| Без раздела | Со всем вашим архивом и работами коллег из общих групп |
+| Только в этом задании | С работами этого задания у вас или у всех участников выбранной группы |
+| Весь раздел | С работами дисциплины и всех её заданий у вас или у группы |
+| Вся доступная база | Со своим архивом и отпечатками, доступными по правилам общих групп |
+| Только внутри партии | Между загруженными файлами, без обращения к архиву |
 
-В полном режиме файлы одной партии по-прежнему сравниваются между собой.
-Разделы не меняют доступ коллег к сохранённым отпечаткам. Членство в группе
-само по себе не открывает названия чужих разделов.
+В полном режиме файлы одной партии всегда сравниваются между собой.
+В режиме **Только ГОСТ** поиск совпадений отключён.
 
-Старые проверки доступны по фильтру **Без раздела**. Кнопка **Переместить**
-в карточке переносит проверку вместе с её отпечатками. При переименовании
-и переносе готовый отчёт сохраняет исходные результаты и название при запуске.
-Удаление раздела возвращает его проверки и отпечатки в **Без раздела**.
-Сначала удалите вложенные разделы и дождитесь завершения активных проверок.
+В **Проверках** доступны общая история и фильтр **Без раздела**. **Переместить**
+переносит свою проверку вместе с отпечатками. При переносе в групповой раздел
+участники получают доступ к этим отпечаткам. Переименование и перенос сохраняют
+готовый отчёт и название при запуске. При удалении раздела проверки и отпечатки
+всех его участников переходят в **Без раздела** у своих владельцев. Сначала
+удалите вложенные задания и дождитесь завершения затронутых проверок.
 
 ### Роли и права
 
@@ -275,17 +283,22 @@ HTML-файлы и выбранные для очистки отпечатки �
 
 ### Группы преподавателей
 
-Администратор создаёт [группы преподавателей](https://github.com/mxd3v-tech/ALENA/wiki/Доступ-и-группы)
-в разделе **Группы преподавателей** (`/admin/teams`). Участникам доступен
-весь архив коллег по группе, включая работы с других курсов.
+В **Администрирование → Группы преподавателей** (`/admin/teams`) администратор
+назначает ответственных и задаёт режим обмена. При создании и редактировании
+группы введите часть ФИО или логина в поле **Добавить участника**, выберите
+человека из результатов и сохраните группу. Пустое поле не показывает список пользователей.
 
-Группа открывает доступ к просмотру и выгрузке отпечатков в разделе
-«База отчётов». Членство не даёт доступа к истории проверок и HTML-отчётам
-коллег или права удалять их записи.
+- **Только групповые разделы** — по умолчанию у новых групп. Участники могут искать, просматривать и выгружать отпечатки из разделов этой группы.
+- **Весь архив участников** — сохраняется у ранее созданных групп до изменения настройки. Включает работы без раздела, из личных разделов и других групп. Названия личных и недоступных групповых разделов скрыты.
 
-Без раздела поиск использует свой архив и архивы всех коллег, с которыми преподаватель
-состоит хотя бы в одной общей группе. После роспуска группы сохраняются
-собственные отпечатки и доступ через другие группы.
+Права от разных групп складываются. Назначенный ответственный с `run_checks`
+и администратор управляют общей структурой. Для запуска проверки или переноса
+в групповой раздел нужны членство и `run_checks`. Участие в группе само по себе
+не открывает чужие проверки, HTML-отчёты и удаление чужих записей.
+
+При исключении участника его проверки и отпечатки из этой группы переходят в
+**Без раздела**. Роспуск удаляет структуру группы и снимает привязку у всех
+участников. Готовые отчёты и доступ через другие группы сохраняются.
 
 При сравнении текста и изображений система пропускает пары работ одного
 студента по ФИО и группе, в том числе при пересдаче другому преподавателю.
@@ -430,7 +443,8 @@ curl -fsS "$BASE/jobs/$job" -H "X-API-Key: $AU_API_KEY"
 | Метод | Путь | Действие |
 |---|---|---|
 | `GET` | `/health` | Проверка живости, без авторизации |
-| `GET` · `POST` | `/sections` | Список личных разделов · создать раздел |
+| `GET` | `/section-groups` | Группы текущего преподавателя и права управления |
+| `GET` · `POST` | `/sections` | Список личных и групповых разделов · создать раздел |
 | `PATCH` · `DELETE` | `/sections/<id>` | Переименовать · удалить раздел |
 | `PATCH` | `/jobs/<id>/section` | Переместить проверку с отпечатками |
 | `POST` | `/jobs` | Запустить проверку |
@@ -460,11 +474,15 @@ curl -fsS "$BASE/jobs/$job" -H "X-API-Key: $AU_API_KEY"
 В JSON-режиме каждая проверка хранится в `memory/jobs/<id>.json`. Старый общий
 `memory/jobs.json` переносится в этот формат автоматически при первом запуске.
 Разделы хранятся в `memory/sections.json`. SQL-дамп включает и пустые разделы.
-В JSON из базы отчётов попадают разделы доступных отпечатков и их родительские
-разделы в пределах прав на просмотр истории.
+JSON из базы отчётов включает доступные названия разделов и их родителей.
+Состав групп в JSON не переносится. Для импорта групповых разделов нужны
+соответствующие группы с теми же идентификаторами и владельцы в их составе.
+Для переноса всей структуры вместе с группами используйте SQL-дамп.
 
 При импорте приложение извлекает данные известных таблиц без выполнения
 загруженного SQL. Объединение может обновить учётные записи, группы и настройки.
+Если при этом группа потеряет участника с работами в её разделах, сначала
+исключите его на странице «Группы преподавателей».
 Режим **Полная замена** удаляет текущие данные, поэтому требует `delete_all`,
 ввода логина администратора и отсутствия выполняющихся проверок.
 Перед записью приложение проверяет полноту и структуру дампа. Реквизиты администратора,
@@ -768,6 +786,7 @@ Default weights and scale come from the administrator's settings.
 | Section | Contents |
 |---|---|
 | **Проверки** (Checks) | Uploaded batches, progress, reports, stopping a running check |
+| **Разделы** (Sections) | Personal and group courses and assignments, history and launch shortcuts |
 | **Новая проверка** (New check) | Choose a standard and mode, upload a folder or ZIP, pick GOST criteria and weights, and set the threshold for borrowing checks |
 | **Обзор** (Overview) | Digest: performance, frequent violations, trends |
 | **База отчётов** (Fingerprint base) | Fingerprints, CSV listing, JSON export, record deletion |
@@ -779,22 +798,26 @@ Default weights and scale come from the administrator's settings.
 
 ### Checks by course and assignment
 
-On **Проверки**, select **Создать раздел** to create a course or a standalone assignment.
-To group assignments under a course, create another section and choose the course
-in **Вложить в раздел**. Select a section and click **Проверить в разделе**, or
-choose or create a section on **Новая проверка** after selecting files.
+Open **Разделы** in the sidebar. Choose **Личные** for personal sections or
+**Групповые** and a teacher group for shared sections. Use **Создать раздел**
+for a course or standalone assignment and **Добавить задание** for a child.
+Click a name to open history or **Проверить** to start a check. You can still
+choose or create a section on **Новая проверка** after picking files.
 
-The history filter, its totals and archive comparison include the selected section
-and its direct children. Selecting an assignment limits text and image matching
-to your own work in that assignment. **Без раздела** at launch uses the entire
-personal and shared group archive. Files in a full check still compare with each other.
-Group members retain access to shared fingerprints. Group membership alone grants
-no access to other teachers' section names.
+Course totals include all assignments. The catalog separates the number of
+your checks from the number of stored works available for comparison.
+In full mode choose where to file a job and where to search independently.
+By default the comparison uses the selected assignment or course, including
+its children. Personal sections use your work, group sections use the
+group's work. You can expand to the parent course, search your whole
+accessible archive (default for unfiled checks) or compare the current
+batch only. Files in the same batch always compare with each other in full mode.
 
-Find older jobs under **Без раздела** in history. **Переместить** moves a job
-with its fingerprints. Existing reports retain their results and original section
-name. Deleting a section leaves its jobs and fingerprints unfiled. Delete nested
-sections first and wait for active jobs to finish.
+**Без раздела** in history finds unfiled checks. **Переместить** moves a job
+with its fingerprints. Moving into a group section shares those fingerprints.
+Reports retain the original results and section name. Deleting a section
+unfiles the checks and fingerprints of all its contributors. Remove assignments
+first and wait for affected jobs to finish.
 
 ### Roles and permissions
 
@@ -826,15 +849,23 @@ fingerprints are removed together. A storage failure rolls back the operation.
 
 ### Teacher groups
 
-Administrators manage **Группы преподавателей** at `/admin/teams`. Group
-membership allows teachers to view, export and compare fingerprints across
-their shared groups, including submissions from other courses.
-It grants no access to colleagues' checks or HTML reports
-and no permission to delete their entries.
+At **Группы преподавателей** (`/admin/teams`), administrators designate section
+managers and set the sharing policy. When creating or editing a group, type part
+of a name or login in **Добавить участника**, choose a match and save the group.
+An empty search shows no suggestions. New groups share only
+fingerprints filed in that group's sections. Pre-existing groups keep sharing
+all members' fingerprints, including personal, unfiled and other groups'
+entries, until explicitly changed. Unrelated section names stay private.
 
-With no section selected, the comparison pool includes the owner's fingerprints and those of colleagues
-who share at least one group with the owner. Disbanding a group preserves each
-owner's data and access through any remaining groups.
+Access from different groups combines. Membership allows viewing, exporting
+and comparing shared fingerprints. It grants no access to colleagues' history
+or reports and no permission to delete their entries. Administrators and
+designated members with `run_checks` can manage group sections. Filing a job
+there requires both membership and `run_checks`.
+
+Removing a member unfiles their jobs and fingerprints in that group's sections.
+Disbanding a group removes its sections and unfiles all their contents. Owners
+keep their reports and fingerprints. Other group grants remain in effect.
 
 For text and images, matching student names and groups exclude that pair only,
 even if the student resubmits to another teacher in the group.
@@ -950,7 +981,8 @@ Wait for `status=done` before downloading the report. See the
 | Method | Path | Action |
 |---|---|---|
 | `GET` | `/health` | Liveness check, no auth |
-| `GET` · `POST` | `/sections` | List personal sections · create a section |
+| `GET` | `/section-groups` | List group memberships and section management rights |
+| `GET` · `POST` | `/sections` | List personal and group sections · create a section |
 | `PATCH` · `DELETE` | `/sections/<id>` | Rename · delete a section |
 | `PATCH` | `/jobs/<id>/section` | Move a job with its fingerprints |
 | `POST` | `/jobs` | Start a check |
@@ -981,11 +1013,13 @@ HTML separately in `reports/`. Back up this directory alongside the SQL dump.
 In JSON mode each check is stored in `memory/jobs/<id>.json`. The legacy shared
 `memory/jobs.json` is migrated to this layout automatically on first start.
 Sections are stored in `memory/sections.json`. SQL backups include empty sections.
-JSON fingerprint exports include referenced sections and their parents when
-the caller can view the owner's history.
+JSON fingerprint exports include visible sections and their parents.
+Group memberships are omitted. Importing shared sections requires groups
+with matching IDs that include the owners. Use SQL to migrate groups too.
 
 The importer reads known tables without executing uploaded SQL. A merge can
-update accounts, groups and settings.
+update accounts, groups and settings. If a merge would remove a member with
+work in shared sections, first remove that member on the group management page.
 **Полная замена** (full replacement) is destructive and therefore requires
 `delete_all`, the administrator's typed login, and no processing checks.
 The importer validates the backup before applying it and preserves the credentials

@@ -7,10 +7,8 @@ Accounts come in two roles. A teacher is isolated by default: own checks, own
 fingerprint base, borrowing searched only inside that base. An administrator
 manages accounts and system settings and may be allowed to see everything.
 
-Групп преподавателей (checker/teams.py) раздвигает ровно одну эту стену: у
-участников группы база отпечатков общая, а проверки и история остаются
-личными. Отсюда две области видимости – `_scope()` для личного и
-`_base_scope()` для базы.
+Группы преподавателей открывают доступ к разделам и отпечаткам.
+История и HTML-отчёты сохраняют отдельные права доступа.
 
 Run locally:
     python app.py
@@ -797,16 +795,6 @@ def _checks_count() -> int:
     return g.checks_count
 
 
-def _base_scope(user):
-    """Owner filter for the fingerprint base – шире, чем `_scope`.
-
-    Проверки и отчёты остаются личными, а база отпечатков общая на группу:
-    ради этого группы и заводятся. Вне групп список равен `[login]`, то есть
-    ровно прежней личной базе.
-    """
-    return None if _sees_all(user) else teams.visible_owners(user['login'])
-
-
 def _may_view(job: dict, user) -> bool:
     return _sees_all(user) or job.get('owner', '') == user['login']
 
@@ -903,39 +891,51 @@ def _all_jobs(user, *, section_ids=None):
     return merged
 
 
-def _section_context():
-    catalog = sections.load(g.user['login'])
+def _can_edit_sections(team=None):
+    if team and g.user['role'] == 'admin':
+        return True
+    return accounts.can(g.user, 'run_checks') and (
+        team is None or g.user['login'] in team['managers'])
+
+
+def _section_context(access=None):
+    access = access or sections.Access(g.user['login'])
     selected = request.args.get('section_id', '')
-    if selected and selected not in catalog:
+    if selected and selected not in access.catalog:
         abort(404, description='Раздел не найден.')
-    return dict(section_options=sections.options(catalog), selected_section=selected,
+    groups = sorted(access.groups.values(), key=lambda t: t['name'].casefold())
+    return dict(section_options=access.options(), selected_section=selected,
+                section_label=access.label(selected) if selected else '',
+                section_team=access.catalog[selected]['team_id'] if selected else '',
+                section_groups=groups, editable_groups=[t for t in groups if _can_edit_sections(t)],
+                shares_all=any(access.groups[tid]['sharing'] == 'all' for tid in access.memberships),
                 section_name_max=sections.NAME_MAX)
 
 
-def _section_labels(rows, owner, catalog=None):
+def _section_labels(rows, owner, access=None):
     """Resolve current names only on output. Reports retain the name at launch."""
     for row in rows:
         sid = row.get('section_id')
         if not sid:
             continue
-        if catalog is None:
-            catalog = sections.load(owner)
-        if sid in catalog and catalog[sid]['owner'] == row.get('owner'):
-            row['section_label'] = sections.label(catalog, sid)
-            row['section_parent_id'] = catalog[sid]['parent_id']
+        if access is None:
+            access = sections.Access(owner, see_all=owner is None)
+        if sid in access.catalog:
+            row['section_label'] = access.label(sid)
+            row['section_parent_id'] = access.catalog[sid]['parent_id']
 
 
 def _list_jobs():
     sid = request.args.get('section_id')
-    catalog = None
+    access = None
     ids = None if sid is None else {''}
     if sid:
-        catalog = sections.load(g.user['login'])
-        if sid not in catalog:
+        access = sections.Access(g.user['login'])
+        if sid not in access.catalog:
             return jsonify(error='Раздел не найден.'), 404
-        ids = sections.scope(catalog, sid)
+        ids = sections.scope(access.catalog, sid)
     records = _all_jobs(g.user, section_ids=ids)
-    _section_labels(records.values(), _scope(g.user), catalog)
+    _section_labels(records.values(), _scope(g.user), access)
     return jsonify(records)
 
 
@@ -946,6 +946,34 @@ def _list_jobs():
 def index():
     return render_template('checks.html', page='checks', flaw_text=FLAW_TEXT | gost_7097.FLAW_TEXT,
                            **_section_context())
+
+
+@app.route('/sections')
+@login_required
+def section_catalog():
+    login = g.user['login']
+    with sqlmigrate.transaction(snapshot=True):
+        access = sections.Access(login, manage_groups=g.user['role'] == 'admin')
+        context = _section_context(access)
+        groups = context['section_groups']
+        tid = request.args.get('team_id', '')
+        shared = bool(tid) or request.args.get('tab') == 'groups'
+        if shared and not tid and groups:
+            tid = groups[0]['team_id']
+        if tid and tid not in access.groups:
+            abort(404, description='Группа не найдена.')
+        team = access.groups.get(tid)
+        rows = [item for item in context['section_options']
+                if item['team_id'] == tid and (not shared or team is not None)]
+        checks, prints = access.counts(tid) if rows else ({}, {})
+    children = {}
+    for item in rows:
+        children.setdefault(item['parent_id'], []).append(item)
+    context['section_options'] = rows
+    return render_template('sections.html', page='sections', **context, children=children,
+                           group_tab=shared, team=team, checks=checks, prints=prints,
+                           editable=(not shared or team is not None) and _can_edit_sections(team),
+                           member=not shared or tid in access.memberships)
 
 
 @app.route('/overview')
@@ -965,21 +993,12 @@ def new_check():
                            threshold=grading.as_percent(float(conf.get('default_threshold', 0.6))))
 
 
-def _visible_fingerprints(scope):
-    """Teacher groups share fingerprints, but not colleagues' personal sections."""
-    from checker.memory_store import load_store
-    store = load_store(scope)
-    if not _sees_all(g.user):
-        for entry in store.values():
-            if entry.get('owner') != g.user['login']:
-                entry.pop('section_id', None)
-    return store
-
-
 def _base_entries():
     from checker.memory_store import get_summary
-    entries = get_summary(_visible_fingerprints(_base_scope(g.user)))
-    _section_labels(entries, _scope(g.user))
+    with sqlmigrate.transaction(snapshot=True):
+        access = sections.Access(g.user['login'], see_all=_sees_all(g.user))
+        entries = get_summary(access.archive())
+    _section_labels(entries, _scope(g.user), access)
     return entries
 
 
@@ -1008,9 +1027,10 @@ def base_export():
 
     if request.args.get('format') == 'json':
         with sqlmigrate.transaction(snapshot=True):
-            scope = _base_scope(g.user)
-            store = _visible_fingerprints(scope)
-            catalog = sections.load(_scope(g.user))
+            access = sections.Access(g.user['login'], see_all=_sees_all(g.user))
+            store = access.archive()
+            catalog = access.catalog
+            owners = {g.user['login']} | {e['owner'] for e in store.values() if e.get('owner')}
             used = {row['section_id'] for row in store.values() if row.get('section_id')}
             used |= {catalog[key]['parent_id'] for key in used}
             users = accounts.load_users(include_deleted=True)
@@ -1020,7 +1040,7 @@ def base_export():
         payload = json.dumps({
             'exported_at': datetime.now().strftime('%d.%m.%Y %H:%M'),
             'exported_by': g.user['login'],
-            'scope':       'all' if scope is None else ', '.join(scope),
+            'scope':       'all' if access.see_all else ', '.join(sorted(owners)),
             'count':       len(store),
             'owner_ids':   owner_ids,
             'sections':    [catalog[key] for key in sorted(used) if key],
@@ -1533,6 +1553,7 @@ def _check_options(form) -> dict:
     weights, scale = _grade_params(form, weight_codes)
     return {
         'section_id': form.get('section_id', ''),
+        'comparison_scope': form.get('comparison_scope'),
         'standard': standard,
         'document_type': document_type,
         'long_term': long_term,
@@ -1769,7 +1790,7 @@ def _start_job(uploaded, threshold: float | None, owner, **options):
 def _launch(tmp_dir: str, threshold: float | None, owner, enabled_checks=None,
             use_memory=True, weights=None, scale=grading.DEFAULT_SCALE, *,
             standard=STANDARD, document_type='generic', long_term=False, save_memory=None,
-            section_id=''):
+            section_id='', comparison_scope=None):
     """Пересчитать принятые файлы и запустить поток проверки.
 
     enabled_checks: list of GOST check codes to evaluate, or None for all.
@@ -1805,6 +1826,15 @@ def _launch(tmp_dir: str, threshold: float | None, owner, enabled_checks=None,
         return None, 'Работы не найдены в загруженных данных ' \
                      '(принимаются PDF, DOCX, ODT, DOC)', 400
 
+    if comparison_scope is None:
+        comparison_scope = 'section' if section_id else 'all'
+    if (comparison_scope not in ('section', 'course', 'all', 'batch')
+            or (not section_id and comparison_scope in ('section', 'course'))):
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        return None, 'Неизвестная область поиска или не выбран раздел.', 400
+    if threshold is None or not use_memory:
+        comparison_scope = 'batch'
+    use_memory = comparison_scope != 'batch'
     administrative = standard == gost_7097.STANDARD
     label = (gost_7097.standard_label(document_type, long_term) if administrative
              else f'ГОСТ {standard}')
@@ -1816,6 +1846,7 @@ def _launch(tmp_dir: str, threshold: float | None, owner, enabled_checks=None,
         'done_files': 0,
         'mode':       'gost_only' if threshold is None else 'full',
         'use_memory': threshold is not None and use_memory,
+        'comparison_scope': comparison_scope if threshold is not None else None,
         'standard':   standard,
         'standard_label': label,
         'document_type': document_type if administrative else None,
@@ -1836,11 +1867,11 @@ def _launch(tmp_dir: str, threshold: float | None, owner, enabled_checks=None,
             # A section may have been removed while the browser sent the files.
             # Never silently widen a requested comparison to the whole archive.
             if section_id:
-                catalog = sections.load(owner['login'])
-                if section_id not in catalog:
+                access = sections.Access(owner['login'])
+                if section_id not in access.catalog:
                     shutil.rmtree(tmp_dir, ignore_errors=True)
                     return None, 'Раздел не найден. Выберите другой раздел.', 400
-                job.update(section_id=section_id, section_at_run=sections.label(catalog, section_id))
+                job.update(section_id=section_id, section_at_run=access.label(section_id))
             for _ in range(8):
                 job_id = uuid.uuid4().hex[:5]
                 if (job_id in jobs or (REPORTS_DIR / f'{job_id}.html').exists()
@@ -2420,53 +2451,84 @@ def user_delete(login_name):
     if login_name == g.user['login']:
         flash('Нельзя удалить собственную учётную запись')
         return redirect(url_for('admin_users'))
-    if accounts.delete_user(login_name):
-        # Из групп логин убираем сразу: иначе он остался бы в составе строкой
-        # без учётной записи, а заведённый позже тёзка с тем же логином молча
-        # получил бы доступ к общей базе группы.
-        teams.drop_member(login_name)
-        flash('Учётная запись удалена. Логин закреплён за её архивом.')
+    with jobs_lock, sqlmigrate.transaction():
+        if accounts.delete_user(login_name):
+            affected = {t['team_id'] for t in teams.teams_of(login_name)}
+            if affected:
+                ids = {sid for sid, row in sections.load().items() if row['team_id'] in affected}
+                _unfile_sections_locked(ids, {login_name})
+                teams.drop_member(login_name)
+            flash('Учётная запись удалена. Логин закреплён за её архивом.')
     return redirect(url_for('admin_users'))
 
 
 # ─────────────────────────  Teacher groups  ─────────────────────────
 
-def _team_members_form(form) -> list:
-    """Логины из формы состава – только существующие учётные записи.
-
-    Состав приходит галочками, а список для них строится из тех же учётных
-    записей, поэтому чужой логин здесь появиться может только подделкой формы.
-    Отсеиваем его тут, а не при чтении: несуществующий владелец в составе
-    ничего не откроет, но будет висеть в таблице необъяснимой строкой.
-    """
+def _team_fields(default_sharing):
     known = set(accounts.load_users())
-    return [lg for lg in form.getlist('members') if lg in known]
+    members = list(dict.fromkeys(lg for lg in request.form.getlist('members') if lg in known))
+    managers = [lg for lg in members if lg in request.form.getlist('managers')]
+    sharing = request.form.get('sharing', default_sharing)
+    if sharing not in ('sections', 'all'):
+        abort(400, description='Неизвестный режим обмена отпечатками.')
+    return dict(members=members, managers=managers, sharing=sharing)
+
+
+def _team_sections(team_id):
+    return {sid for sid, row in sections.load().items() if row['team_id'] == team_id}
+
+
+@app.get('/admin/teams/search')
+@admin_required
+def team_search():
+    """Return a short list of display names for the membership picker."""
+    def normalize(text):
+        return text.casefold().replace('ё', 'е')
+
+    terms = normalize(request.args.get('q', '').strip()[:120]).split()
+    matches = []
+    if terms:
+        for login, user in accounts.load_users().items():
+            fio = user.get('fio') or login
+            text = normalize(f'{fio} {login}')
+            if all(word in text for word in terms):
+                matches.append({'login': login, 'fio': fio})
+        matches.sort(key=lambda u: (normalize(u['login']) != terms[0],
+                                    normalize(u['fio']), u['login']))
+    response = jsonify(users=matches[:10], more=len(matches) > 10)
+    response.headers['Cache-Control'] = 'no-store'
+    return response
 
 
 @app.route('/admin/teams')
 @admin_required
 def admin_teams():
     """Группы преподавателей: общая база отпечатков на несколько записей."""
-    users = sorted(accounts.load_users().values(),
-                   key=lambda u: (u['role'] != 'admin', u.get('fio', '')))
-    fio_by_login = {u['login']: u.get('fio', u['login']) for u in users}
+    users = accounts.load_users()
 
     from checker.memory_store import load_store
     prints_by_owner = {}
+    prints_by_team = {}
+    catalog = sections.load()
     for entry in load_store().values():
         login = entry.get('owner', '')
         prints_by_owner[login] = prints_by_owner.get(login, 0) + 1
+        tid = catalog.get(entry.get('section_id'), {}).get('team_id')
+        if tid:
+            prints_by_team[tid] = prints_by_team.get(tid, 0) + 1
 
     rows = sorted(teams.load_teams().values(), key=lambda t: t.get('name', ''))
     for team in rows:
         members = team.get('members') or []
         team['member_list'] = [
-            {'login': lg, 'fio': fio_by_login.get(lg, lg),
+            {'login': lg, 'fio': users.get(lg, {}).get('fio') or lg,
              'prints': prints_by_owner.get(lg, 0)} for lg in members]
-        team['prints'] = sum(prints_by_owner.get(lg, 0) for lg in members)
+        team['prints'] = (sum(prints_by_owner.get(lg, 0) for lg in members)
+                          if team['sharing'] == 'all' else prints_by_team.get(team['team_id'], 0))
+        team['courses'] = sorted(row['name'] for row in catalog.values()
+                                 if row['team_id'] == team['team_id'] and not row['parent_id'])
 
-    return render_template('teams.html', page='teams', teams=rows, users=users,
-                           prints_by_owner=prints_by_owner)
+    return render_template('teams.html', page='teams', teams=rows)
 
 
 @app.route('/admin/teams/create', methods=['POST'])
@@ -2476,7 +2538,8 @@ def team_create():
     if not name:
         flash('Укажите название группы')
     else:
-        team = teams.create_team(name, _team_members_form(request.form))
+        with jobs_lock:
+            team = teams.create_team(name, **_team_fields('sections'))
         flash(f'Группа «{team["name"]}» создана. '
               f'Участников: {len(team["members"])}.')
     return redirect(url_for('admin_teams'))
@@ -2485,16 +2548,20 @@ def team_create():
 @app.route('/admin/teams/<team_id>/save', methods=['POST'])
 @admin_required
 def team_save(team_id):
-    team = teams.get_team(team_id)
-    if team is None:
-        abort(404)
     name = request.form.get('name', '').strip()
     if not name:
         flash('Название группы не может быть пустым')
         return redirect(url_for('admin_teams'))
-    team['name'] = name[:teams.NAME_MAX]
-    team['members'] = _team_members_form(request.form)
-    teams.save_team(team)
+    with jobs_lock, sqlmigrate.transaction():
+        team = teams.get_team(team_id)
+        if team is None:
+            abort(404)
+        changes = _team_fields(team['sharing'])
+        leaving = set(team['members']) - set(changes['members'])
+        if leaving:
+            _unfile_sections_locked(_team_sections(team_id), leaving)
+        team.update(name=name[:teams.NAME_MAX], **changes)
+        teams.save_team(team)
     flash(f'Группа «{team["name"]}» сохранена. '
           f'Участников: {len(team["members"])}.')
     return redirect(url_for('admin_teams'))
@@ -2503,12 +2570,15 @@ def team_save(team_id):
 @app.route('/admin/teams/<team_id>/delete', methods=['POST'])
 @admin_required
 def team_delete(team_id):
-    team = teams.get_team(team_id)
-    if team is None:
-        abort(404)
-    teams.delete_team(team_id)
-    # Отпечатки принадлежат преподавателям, а не группе: роспуск группы просто
-    # возвращает каждому его личную базу.
+    with jobs_lock, sqlmigrate.transaction():
+        team = teams.get_team(team_id)
+        if team is None:
+            abort(404)
+        ids = _team_sections(team_id)
+        _unfile_sections_locked(ids)
+        for sid in ids:
+            sections.delete(sid)
+        teams.delete_team(team_id)
     flash(f'Группа «{team.get("name", "")}» распущена. '
           f'Отпечатки участников остались у их владельцев.')
     return redirect(url_for('admin_teams'))
@@ -2756,7 +2826,7 @@ def _process_job(job_id: str, tmp_dir: str, threshold: float | None,
     stop_beat = threading.Event()
     try:
         threading.Thread(target=_beat, args=(job_id, stop_beat), daemon=True).start()
-        from checker.memory_store import load_store, to_virtual_report
+        from checker.memory_store import to_virtual_report
 
         # 0. Unpack what was uploaded and bring every format to PDF.
         pdf_paths, origins, failures = _collect_docs(job_id, tmp_dir)
@@ -2772,12 +2842,11 @@ def _process_job(job_id: str, tmp_dir: str, threshold: float | None,
         compare = threshold is not None
         store = {}
         if compare and use_memory:
-            if sid := live_job.get('section_id'):
-                with sqlmigrate.transaction(snapshot=True):
-                    ids = sections.scope(sections.load(owner), sid)
-                    store = load_store(owner, section_ids=ids)
-            else:
-                store = load_store(teams.visible_owners(owner))
+            with sqlmigrate.transaction(snapshot=True):
+                sid = live_job.get('section_id', '')
+                scope = live_job.get('comparison_scope')
+                store = sections.Access(owner).archive('' if scope == 'all' else sid,
+                                                       course=scope == 'course')
             _update(job_id, progress=5, step=f'База загружена: {len(store)} записей')
         elif compare:
             _update(job_id, progress=5, step='Сравнение с базой отключено')
@@ -2884,6 +2953,8 @@ api = Blueprint('api', __name__, url_prefix='/api/v1')
 
 @app.errorhandler(HTTPException)
 def http_error(exc):
+    if exc.code == 409 and request.path.startswith('/admin/'):
+        return render_template('error.html', code=409, message=exc.description), 409
     if (request.path not in ('/upload', '/upload/finish', '/api/v1')
             and not request.path.startswith('/api/v1/')):
         return exc
@@ -2901,7 +2972,15 @@ def api_health():
 @api.get('/sections')
 @api_auth_required
 def api_sections():
-    return jsonify(sections.options(sections.load(g.user['login'])))
+    return jsonify(sections.Access(g.user['login']).options())
+
+
+@api.get('/section-groups')
+@api_auth_required
+def api_section_groups():
+    groups = teams.teams_of(g.user['login'])
+    return jsonify([dict(team_id=t['team_id'], name=t['name'], sharing=t['sharing'],
+                         can_edit=_can_edit_sections(t)) for t in groups])
 
 
 def _section_fields():
@@ -2911,64 +2990,80 @@ def _section_fields():
     return body
 
 
+def _editable_sections(section_id=None, team_id=None, parent_id=''):
+    access = sections.Access(g.user['login'], manage_groups=g.user['role'] == 'admin')
+    if section_id:
+        if section_id not in access.catalog:
+            abort(404, description='Раздел не найден.')
+        original = access.catalog[section_id]['team_id']
+        if team_id is not None and team_id != original:
+            abort(400, description='При переименовании нельзя изменить группу.')
+        team_id = original
+    elif team_id is None and isinstance(parent_id, str) and parent_id in access.catalog:
+        team_id = access.catalog[parent_id]['team_id']
+    if team_id is not None and not isinstance(team_id, str):
+        abort(400, description='Некорректная группа.')
+    if team_id and team_id not in access.groups:
+        abort(404, description='Группа не найдена.')
+    if not _can_edit_sections(access.groups.get(team_id)):
+        abort(403, description='Нет права управлять этими разделами.')
+    return access, team_id or ''
+
+
 @api.post('/sections')
 @api.patch('/sections/<section_id>')
 @api_auth_required
-@permission_required('run_checks')
+@login_required
 def api_edit_section(section_id=None):
-    owner = g.user['login']
     form = _section_fields()
+    parent = form.get('parent_id', '')
     with jobs_lock:
-        catalog = sections.load(owner)
-        if section_id and section_id not in catalog:
-            abort(404, description='Раздел не найден.')
+        access, tid = _editable_sections(section_id, form.get('team_id'), parent)
         try:
-            item = sections.edit(catalog, owner, form.get('name'), form.get('parent_id', ''), section_id)
+            item = sections.edit(access, form.get('name'), parent, section_id, tid)
         except ValueError as exc:
             abort(400, description=str(exc))
     return jsonify(item), 200 if section_id else 201
 
 
-def _move_checks_locked(owner, records, target, *, old_section=None):
-    """Keep the saved results unchanged and move their fingerprints atomically."""
-    from checker.memory_store import move
-
+def _set_section_locked(records, target):
+    """Update job locations inside the caller's transaction, keeping reports intact."""
     for jid, record in records.items():
         if jobs.get(jid, {}).get('status') == 'processing':
             abort(409, description='Дождитесь завершения проверки.')
-        records[jid] = _mark_if_stale(jid, record, _locked=True)
-        if records[jid].get('status') == 'processing':
+        record = _mark_if_stale(jid, record, _locked=True)
+        if record.get('status') == 'processing':
             abort(409, description='Дождитесь завершения проверки.')
-    with sqlmigrate.transaction():
-        for jid, record in records.items():
-            if target:
-                record['section_id'] = target
-            else:
-                record.pop('section_id', None)
-            job_store.save(jid, record)
-            if not old_section:
-                move(owner, target, job_id=jid)
-        if old_section:
-            # Also unfile fingerprints whose job has already expired.
-            move(owner, '', old_section=old_section)
-            sections.delete(old_section)
-    for jid in records:
+        if target:
+            record['section_id'] = target
+        else:
+            record.pop('section_id', None)
+        job_store.save(jid, record)
         jobs.pop(jid, None)
+
+
+def _unfile_sections_locked(ids, owners=None):
+    """Also unfile retained fingerprints when a member leaves or a section disappears."""
+    from checker.memory_store import unfile
+    if not ids or (owners is not None and not owners):
+        return
+    records = job_store.load_all(section_ids=ids)
+    if owners is not None:
+        records = {jid: j for jid, j in records.items() if j.get('owner') in owners}
+    _set_section_locked(records, '')
+    unfile(ids, owners)
 
 
 @api.delete('/sections/<section_id>')
 @api_auth_required
-@permission_required('run_checks')
+@login_required
 def api_delete_section(section_id):
-    owner = g.user['login']
-    with jobs_lock:
-        catalog = sections.load(owner)
-        if section_id not in catalog:
-            abort(404, description='Раздел не найден.')
-        if len(sections.scope(catalog, section_id)) > 1:
+    with jobs_lock, sqlmigrate.transaction():
+        access, _ = _editable_sections(section_id)
+        if len(sections.scope(access.catalog, section_id)) > 1:
             abort(409, description='Сначала удалите вложенные разделы. Проверки сохранятся.')
-        records = job_store.load_all(owner, section_ids={section_id})
-        _move_checks_locked(owner, records, '', old_section=section_id)
+        _unfile_sections_locked({section_id})
+        sections.delete(section_id)
     return jsonify(ok=True)
 
 
@@ -2976,6 +3071,7 @@ def api_delete_section(section_id):
 @api_auth_required
 @permission_required('run_checks')
 def api_move_job(job_id):
+    from checker.memory_store import move
     owner = g.user['login']
     target = _section_fields().get('section_id')
     if not isinstance(target, str):
@@ -2984,9 +3080,11 @@ def api_move_job(job_id):
         record = job_store.get(job_id) if JOB_ID_RE.fullmatch(job_id) else None
         if not record or not _owns_job(record, g.user):
             abort(404, description='Проверка не найдена.')
-        if target and target not in sections.load(owner):
+        if target and target not in sections.Access(owner).catalog:
             abort(404, description='Раздел не найден.')
-        _move_checks_locked(owner, {job_id: record}, target)
+        with sqlmigrate.transaction():
+            _set_section_locked({job_id: record}, target)
+            move(owner, target, job_id=job_id)
     return jsonify(ok=True)
 
 
@@ -2999,6 +3097,7 @@ def api_create_job():
     document_type=generic|letter|order|protocol|act|certificate, long_term=0|1,
     save_memory=0|1 (default 0 for 7.0.97-2025, 1 for 7.32-2017),
     gost=<comma-separated check codes> (optional; omit for all checks),
+    section_id=<id>, comparison_scope=section|course|all|batch,
     use_memory=0|1 (optional; 0 skips comparison against the stored base),
     weights=<S1:100,F2:40> (optional; per-criterion weight for the recommended
     grade), scale=<2..100> (optional; grade scale, 100 = percent)."""

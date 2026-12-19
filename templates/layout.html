@@ -49,6 +49,10 @@
         Проверки
         <span class="nav-badge mono" id="nav-count"{% if not n_checks %} hidden{% endif %}>{{ n_checks or '' }}</span>
       </a>
+      <a class="nav-item" href="{{ url_for('section_catalog', team_id=section_team or none) }}" {% if page == 'sections' %}aria-current="page"{% endif %}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 19V5a1 1 0 0 1 1-1h6l3 3h7a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1ZM3 10h18"/></svg>
+        Разделы
+      </a>
       <a class="nav-item" href="{{ url_for('overview') }}" {% if page == 'overview' %}aria-current="page"{% endif %}>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3v18h18"/><path d="M7 14l4-5 3 3 5-7"/></svg>
         Обзор

@@ -3,12 +3,65 @@
 {% block heading %}Группы преподавателей{% endblock %}
 {% block subheading %}Общая база отпечатков на несколько учётных записей{% endblock %}
 
+{% macro member_row(m=none, manager=false) %}
+<div class="team-role">
+  <input type="hidden" name="members" value="{{ m.login if m else '' }}">
+  <div class="team-person">
+    <b data-fio>{{ m.fio if m else '' }}</b>
+    <span class="mono sub" data-login>{{ m.login if m else '' }}</span>
+    {% if m %}<span class="sub">· отпечатков {{ m.prints }}</span>{% endif %}
+  </div>
+  <label class="check">
+    <input type="checkbox" name="managers" value="{{ m.login if m else '' }}"
+           aria-label="Ответственный за разделы — {{ m.fio if m else '' }}" {% if manager %}checked{% endif %}>
+    <span>Ответственный</span>
+  </label>
+  <button type="button" class="btn sm" data-remove-member
+          aria-label="Убрать из группы — {{ m.fio if m else '' }}">Убрать</button>
+</div>
+{% endmacro %}
+
+{% macro group_fields(t=none) %}
+<div class="field">
+  <label for="sharing-{{ t.team_id if t else 'new' }}">Обмен отпечатками</label>
+  <select id="sharing-{{ t.team_id if t else 'new' }}" name="sharing">
+    <option value="sections" {% if not t or t.sharing == 'sections' %}selected{% endif %}>Только групповые разделы</option>
+    <option value="all" {% if t and t.sharing == 'all' %}selected{% endif %}>Весь архив участников</option>
+  </select>
+  <span class="hint">Весь архив включает личные разделы, работы без раздела и работы из других групп. Названия чужих разделов останутся скрытыми.</span>
+</div>
+{% set key = t.team_id if t else 'new' %}
+<div class="team-picker" data-search-url="{{ url_for('team_search') }}">
+  <div class="field">
+    <label for="member-search-{{ key }}">Добавить участника</label>
+    <div class="search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16 17l5 5"/></svg>
+      <input type="search" id="member-search-{{ key }}" placeholder="Поиск по ФИО или логину"
+             autocomplete="off" maxlength="120" spellcheck="false" aria-controls="member-results-{{ key }}">
+    </div>
+    <div class="team-results" id="member-results-{{ key }}"></div>
+    <span class="hint team-status" role="status"></span>
+  </div>
+  <div class="eyebrow">Участники · <span data-member-count>{{ t.member_list|length if t else 0 }}</span></div>
+  <div class="team-members">
+    {% if t %}
+      {% for m in t.member_list %}{{ member_row(m, m.login in t.managers) }}{% endfor %}
+    {% endif %}
+  </div>
+  <p class="hint">Ответственный с правом запуска проверок может создавать, переименовывать и удалять разделы этой группы.</p>
+  {% if t %}
+  <p class="hint">При исключении участника его проверки и отпечатки из разделов этой группы перейдут в «Без раздела». Готовые отчёты сохранятся.</p>
+  {% endif %}
+</div>
+{% endmacro %}
+
 {% block content %}
+<template id="team-member-template">{{ member_row() }}</template>
 <div class="note">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.6v.1"/></svg>
   <span>
-    Участники могут искать совпадения, просматривать и выгружать <b>все отпечатки коллег
-    из своих групп</b>. Это касается и работ по другим курсам.
+    Участники видят общие разделы и могут искать, просматривать и выгружать доступные отпечатки.
+    Для каждой группы можно ограничить обмен её разделами.
     Членство в группе не открывает историю проверок и отчёты коллег
     и не даёт права удалять их записи.
   </span>
@@ -34,11 +87,16 @@
       </thead>
       <tbody>
         {% for t in teams %}
-        <tr>
-          <td>{{ t.name }}</td>
+        <tr id="group-{{ t.team_id }}">
+          <td>
+            <b>{{ t.name }}</b>
+            <div class="sub">{{ 'Весь архив участников' if t.sharing == 'all' else 'Только групповые разделы' }}</div>
+            <a href="{{ url_for('section_catalog', team_id=t.team_id) }}">Разделы ({{ t.courses|length }})</a>
+            {% if t.courses %}<div class="sub">{{ t.courses|join(', ') }}</div>{% endif %}
+          </td>
           <td>
             {% if t.member_list %}
-            {% for m in t.member_list %}<span class="chip">{{ m.fio }}</span>{% endfor %}
+            {% for m in t.member_list %}<span class="chip">{{ m.fio }}{% if m.login in t.managers %} · ответственный{% endif %}</span>{% endfor %}
             {% else %}
             <span class="sub">Никого – база не объединяется</span>
             {% endif %}
@@ -50,7 +108,7 @@
             <form method="post" action="{{ url_for('team_delete', team_id=t.team_id) }}"
                   style="display:inline;"
                   data-confirm="Распустить группу?"
-                  data-confirm-sub="Отпечатки останутся у владельцев. Доступ через другие общие группы сохранится."
+                  data-confirm-sub="Разделы группы будут удалены. Проверки и отпечатки перейдут в «Без раздела» у их владельцев. Доступ через другие группы сохранится."
                   data-confirm-ok="Распустить" data-confirm-danger="yes">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
               <button class="btn sm danger" type="submit">Распустить</button>
@@ -60,25 +118,13 @@
 
         <tr hidden id="team-{{ t.team_id }}">
           <td colspan="5" style="background:var(--raised);">
-            <form method="post" action="{{ url_for('team_save', team_id=t.team_id) }}" class="stack" style="padding:6px 0 12px;">
+            <form method="post" action="{{ url_for('team_save', team_id=t.team_id) }}" class="stack team-fields" style="padding:6px 0 12px;">
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
               <div class="field">
                 <label for="name-{{ t.team_id }}">Название</label>
                 <input type="text" id="name-{{ t.team_id }}" name="name" value="{{ t.name }}" required>
               </div>
-              <div>
-                <div class="eyebrow" style="margin-bottom:6px;">Кто входит в группу</div>
-                {% for u in users %}
-                <label class="check">
-                  <input type="checkbox" name="members" value="{{ u.login }}"
-                         {% if u.login in t.members %}checked{% endif %}>
-                  <span>{{ u.fio }}
-                    <span class="sub mono">{{ u.login }}</span>
-                    <span class="sub">· отпечатков: {{ prints_by_owner.get(u.login, 0) }}</span>
-                  </span>
-                </label>
-                {% endfor %}
-              </div>
+              {{ group_fields(t) }}
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
                 <button class="btn primary sm" type="submit">Сохранить</button>
                 <button class="btn sm" type="button" data-toggle="team-{{ t.team_id }}">Свернуть</button>
@@ -97,25 +143,14 @@
 <div class="section" id="add-team" hidden style="margin-top:12px;">
   <div class="section-head"><h2>Новая группа</h2></div>
   <div class="section-body">
-    <form method="post" action="{{ url_for('team_create') }}" class="stack">
+    <form method="post" action="{{ url_for('team_create') }}" class="stack team-fields">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <div class="field">
         <label for="n-team">Название</label>
         <input type="text" id="n-team" name="name" placeholder="Кафедра информатики" required>
         <span class="hint">Участники могут видеть название группы в разделе «База отчётов».</span>
       </div>
-      <div>
-        <div class="eyebrow" style="margin-bottom:6px;">Кто входит в группу</div>
-        {% for u in users %}
-        <label class="check">
-          <input type="checkbox" name="members" value="{{ u.login }}">
-          <span>{{ u.fio }}
-            <span class="sub mono">{{ u.login }}</span>
-            <span class="sub">· отпечатков: {{ prints_by_owner.get(u.login, 0) }}</span>
-          </span>
-        </label>
-        {% endfor %}
-      </div>
+      {{ group_fields() }}
       <div style="display:flex;gap:8px;">
         <button class="btn primary" type="submit">Создать</button>
         <button class="btn" type="button" data-toggle="add-team">Отмена</button>
@@ -128,7 +163,8 @@
   document.querySelectorAll('[data-toggle]').forEach(btn => {
     btn.addEventListener('click', () => {
       const el = document.getElementById(btn.dataset.toggle);
-      if (el) el.hidden = !el.hidden;
+      el.hidden = !el.hidden;
+      if (!el.hidden) el.scrollIntoView({ block: 'nearest', inline: 'start' });
     });
   });
   document.getElementById('add-team-btn').addEventListener('click', () => {

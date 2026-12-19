@@ -1,11 +1,12 @@
 {% extends "layout.html" %}
-{% from '_sections.html' import picker, editor with context %}
+{% from '_sections.html' import choices with context %}
 {% block title %}Проверки{% endblock %}
 {% block heading %}Проверки{% endblock %}
 {% block subheading %}История и результаты по дисциплинам и заданиям{% endblock %}
 
 {% block content %}
 <div id="checks-screen"
+     data-can-organize="{{ '1' if can(user, 'run_checks') else '0' }}"
      data-sees-all="{{ '1' if can(user, 'see_all') else '0' }}"
      data-can-delete="{{ '1' if can(user, 'delete_own') else '0' }}"
      data-can-delete-all="{{ '1' if user.role == 'admin' and can(user, 'delete_all') else '0' }}"
@@ -15,8 +16,22 @@
      появления отзывов, в сводке есть только коды критериев. #}
   <script type="application/json" id="flaw-map">{{ flaw_text | tojson }}</script>
 
-  {{ picker(history=true) }}
-  {{ editor() }}
+  {# Список для перемещения и начальное состояние фильтра истории. #}
+  {{ choices(history=true) }}
+  <nav class="section-bar" aria-label="История проверок">
+    {% if not selected_section %}
+    <div class="section-tabs">
+      <a href="{{ url_for('index') }}" {% if 'section_id' not in request.args %}aria-current="page"{% endif %}>Все проверки</a>
+      <a href="{{ url_for('index', section_id='') }}" {% if 'section_id' in request.args and not selected_section %}aria-current="page"{% endif %}>Без раздела</a>
+    </div>
+    {% else %}
+    <a class="section-path" href="{{ url_for('section_catalog', team_id=section_team or none, _anchor='row-' ~ selected_section) }}">{{ section_label }}</a>
+    <a class="btn sm" href="{{ url_for('index') }}">Снять фильтр</a>
+    {% if can(user, 'run_checks') %}
+    <a class="btn primary" id="section-start" href="{{ url_for('new_check', section_id=selected_section) }}">Проверить здесь</a>
+    {% endif %}
+    {% endif %}
+  </nav>
 
   <div class="tiles">
     <div class="tile">

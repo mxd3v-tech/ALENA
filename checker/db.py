@@ -53,6 +53,8 @@ SCHEMA = [
     )
     """,
     "CREATE INDEX IF NOT EXISTS sections_owner_idx ON sections (owner)",
+    "ALTER TABLE sections ADD COLUMN IF NOT EXISTS team_id TEXT NOT NULL DEFAULT ''",
+    "CREATE INDEX IF NOT EXISTS sections_team_idx ON sections (team_id)",
     """
     CREATE TABLE IF NOT EXISTS jobs (
         job_id     TEXT PRIMARY KEY,
@@ -113,6 +115,9 @@ SCHEMA = [
         created_at TEXT
     )
     """,
+    # Existing groups shared their entire archive. New groups set sharing explicitly.
+    "ALTER TABLE teams ADD COLUMN IF NOT EXISTS sharing TEXT NOT NULL DEFAULT 'all'",
+    "ALTER TABLE teams ADD COLUMN IF NOT EXISTS managers JSONB NOT NULL DEFAULT '[]'::jsonb",
 ]
 
 
@@ -179,7 +184,7 @@ def fp_references_job(job_id: str) -> bool:
                             (job_id,)).fetchone() is not None
 
 
-def fp_load_all(owners=None, *, keys=None, section_ids=None) -> dict:
+def fp_load_all(owners=None, *, keys=None, section_ids=None, include_sections=()) -> dict:
     """All fingerprints, or only those belonging to the given owners.
 
     `owners` – список логинов: у преподавателя в группе видимая база это его
@@ -191,10 +196,14 @@ def fp_load_all(owners=None, *, keys=None, section_ids=None) -> dict:
            "FROM fingerprints")
     filters, params = [], []
     if owners is not None:
-        if not owners:
+        if not owners and not include_sections:
             return store
-        filters.append("owner = ANY(%s)")
+        owner_filter = "owner = ANY(%s)"
         params.append(list(owners))
+        if include_sections:
+            owner_filter = f"({owner_filter} OR section_id = ANY(%s))"
+            params.append(list(include_sections))
+        filters.append(owner_filter)
     if keys is not None:
         filters.append("entry_key = ANY(%s)")
         params.append(list(keys))
@@ -296,14 +305,33 @@ def fp_insert_batch(prepared: list) -> list:
     return versions
 
 
-def fp_move(owner, section_id, *, job_id=None, old_section=None):
+def fp_move(owner, section_id, *, job_id):
     with _conn() as conn:
-        if job_id is not None:
-            conn.execute("UPDATE fingerprints SET section_id = %s WHERE owner = %s AND job_id = %s",
-                         (section_id or None, owner, job_id))
+        conn.execute("UPDATE fingerprints SET section_id = %s WHERE owner = %s AND job_id = %s",
+                     (section_id or None, owner, job_id))
+
+
+def fp_unfile(section_ids, owners=None):
+    with _conn() as conn:
+        sql = "UPDATE fingerprints SET section_id = NULL WHERE section_id = ANY(%s)"
+        if owners is None:
+            conn.execute(sql, (list(section_ids),))
         else:
-            conn.execute("UPDATE fingerprints SET section_id = %s WHERE owner = %s AND section_id = %s",
-                         (section_id or None, owner, old_section))
+            conn.execute(sql + " AND owner = ANY(%s)", (list(section_ids), list(owners)))
+
+
+def section_counts(section_ids, login):
+    """Avoid reading reports, texts and thumbnails to render the catalog."""
+    with _conn() as conn:
+        checks = dict(conn.execute("""
+            SELECT data->>'section_id', count(*) FROM jobs
+            WHERE data->>'owner' = %s AND data->>'section_id' = ANY(%s) GROUP BY 1
+        """, (login, list(section_ids))).fetchall())
+        prints = dict(conn.execute("""
+            SELECT section_id, count(*) FROM fingerprints
+            WHERE section_id = ANY(%s) GROUP BY 1
+        """, (list(section_ids),)).fetchall())
+    return checks, prints
 
 
 def fp_clear(owner=None) -> int:
@@ -487,14 +515,15 @@ def users_delete(login: str) -> bool:
         return cur.rowcount > 0
 
 
-SECTION_COLS = ('section_id', 'owner', 'name', 'parent_id')
+SECTION_COLS = ('section_id', 'owner', 'name', 'parent_id', 'team_id')
 
 
-def sections_load_all(owner=None):
-    sql = "SELECT section_id, owner, name, parent_id FROM sections"
+def sections_load_all(owner=None, team_ids=()):
+    sql = "SELECT section_id, owner, name, parent_id, team_id FROM sections"
     with _conn() as conn:
         rows = (conn.execute(sql) if owner is None
-                else conn.execute(sql + " WHERE owner = %s", (owner,)))
+                else conn.execute(sql + " WHERE owner = %s OR team_id = ANY(%s)",
+                                  (owner, list(team_ids))))
         return {row[0]: dict(zip(SECTION_COLS, row)) for row in rows}
 
 
@@ -503,10 +532,10 @@ def sections_save(records, *, replace=False):
         if replace:
             cur.execute("DELETE FROM sections")
         cur.executemany("""
-            INSERT INTO sections (section_id, owner, name, parent_id)
-            VALUES (%s, %s, %s, %s)
+            INSERT INTO sections (section_id, owner, name, parent_id, team_id)
+            VALUES (%s, %s, %s, %s, %s)
             ON CONFLICT (section_id) DO UPDATE SET name = EXCLUDED.name
-            WHERE sections.owner = EXCLUDED.owner
+            WHERE sections.owner = EXCLUDED.owner AND sections.team_id = EXCLUDED.team_id
         """, [tuple(row[c] for c in SECTION_COLS) for row in records])
 
 
@@ -515,7 +544,7 @@ def sections_delete(section_id):
         conn.execute("DELETE FROM sections WHERE section_id = %s", (section_id,))
 
 
-TEAM_COLS = ('team_id', 'name', 'members', 'created_at')
+TEAM_COLS = ('team_id', 'name', 'members', 'created_at', 'sharing', 'managers')
 
 
 def teams_load_all() -> dict:
@@ -534,15 +563,18 @@ def teams_save(team: dict) -> None:
     with _conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
-            INSERT INTO teams (team_id, name, members, created_at)
-            VALUES (%s, %s, %s, %s)
+            INSERT INTO teams (team_id, name, members, created_at, sharing, managers)
+            VALUES (%s, %s, %s, %s, %s, %s)
             ON CONFLICT (team_id) DO UPDATE SET
               name       = EXCLUDED.name,
               members    = EXCLUDED.members,
-              created_at = EXCLUDED.created_at
+              created_at = EXCLUDED.created_at,
+              sharing    = EXCLUDED.sharing,
+              managers   = EXCLUDED.managers
             """,
             (team.get('team_id'), team.get('name', ''),
-             Json(team.get('members') or []), team.get('created_at', '')),
+             Json(team.get('members') or []), team.get('created_at', ''),
+             team.get('sharing', 'all'), Json(team.get('managers', []))),
         )
 
 

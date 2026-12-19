@@ -45,9 +45,9 @@ rules apply to both roles, `teacher` and `admin`.
 | Operation | Default scope | Effect of `see_all` |
 |---|---|---|
 | List or read jobs, HTML and PDF | Own jobs | All jobs |
-| List fingerprint metadata via `GET /memory` | Own entries and colleagues in shared teacher groups | All entries |
-| Compare without a section | Own entries and colleagues in shared teacher groups | No change |
-| Compare within a section | Own entries in that section and its assignments | No change |
+| List fingerprint metadata via `GET /memory` | Own entries and fingerprints shared by group policy | All entries |
+| Compare with the whole accessible archive | Own entries and fingerprints shared by group policy | No change |
+| Compare within a section | Personal or group entries in the selected section and its assignments | No change |
 
 Administrators manage teacher groups at `/admin/teams`. Group membership
 alone grants no access to colleagues' job history. Reviewing a job outside
@@ -83,28 +83,43 @@ route outside the API returns only `{"ok": true}`.
 { "ok": true, "weasyprint": true, "db": true }
 ```
 
-### Personal sections
+### Personal and group sections
 
-Use `GET /sections` to list the caller's own sections, including empty ones.
-Write operations require `run_checks` and act only on the caller's own data.
+`GET /sections` lists the caller's personal sections and those of their groups,
+including empty sections. Group sections have an empty `owner` and a nonempty
+`team_id`. Their labels include the group name. The teacher who starts a job
+always owns the job and its fingerprints.
+
+`GET /section-groups` lists the caller's groups with `team_id`, `name`, `sharing`
+and `can_edit`. The `sections` policy shares only fingerprints filed in that
+group's sections. The `all` policy shares the members' entire archives,
+including other courses. Old groups keep `all`. New groups default to `sections`.
+Group grants combine and do not duplicate results.
+
+Personal section edits and job moves require `run_checks`. Administrators can
+manage all group structures. Designated group managers need `run_checks`.
+Using a group section for a job or move requires membership and `run_checks`.
 Send JSON or form fields.
 
 | Method and path | Request and result |
 |---|---|
-| `POST /sections` | Send `name` and optionally `parent_id` for an assignment inside a top-level section. Returns the new section with HTTP `201`. |
+| `POST /sections` | Send `name` and optional `team_id` for a group course. Use `parent_id` for an assignment. If omitted, `team_id` is inherited from the parent or defaults to personal at the top level. Returns the new section with HTTP `201`. |
 | `PATCH /sections/<section_id>` | Send `name` to rename the section. Returns the updated section. |
 | `DELETE /sections/<section_id>` | Unfiles the jobs and fingerprints, preserving reports. Returns `409` if there are nested sections or running jobs. |
 | `PATCH /jobs/<job_id>/section` | Send `section_id` to move a job with its fingerprints. Use an empty string to unfile it. Returns `409` for a running job. |
 
 Section names contain 1–100 printable characters after whitespace normalization.
-Names must be unique within the same parent and account, ignoring case. Invalid
-names or parents return `400`. Unknown or foreign targets for edits return `404`.
+Names must be unique within the same parent and account or group, ignoring case.
+Invalid names, cross-group parents and attempts to change a section's group
+return `400`. Unavailable targets return `404`. A member without management
+permissions receives `403` on edits.
 Moves and deletions return `{"ok": true}`. A section object looks like this.
 
 ```json
 {
   "section_id": "bc67d22188a848cd9a39eed5a6ed405e",
   "owner": "sokolova",
+  "team_id": "",
   "name": "Базы данных",
   "parent_id": "",
   "label": "Базы данных"
@@ -118,7 +133,8 @@ Send `multipart/form-data`. Repeat the `files` field for multiple files.
 |---|---|---|
 | `files` | file(s) | Required. PDF, DOCX, ODT, DOC or ZIP. LibreOffice converts Office documents to PDF. Unsupported names and nested ZIP files are skipped. A document that fails to convert or open gets its own error in the completed job. |
 | `mode` | string | `full` (default) compares text and images and checks the selected criteria. `gost_only` skips both comparisons. |
-| `section_id` | string | File the job and any saved fingerprints in this personal section. With archive comparison enabled, search only the caller's entries here and in its children. Omit or leave empty for the full personal and group archive. An unavailable section returns `400`. |
+| `section_id` | string | File the job and any saved fingerprints in a personal or group section. Omit or leave empty to keep it unfiled. An unavailable section returns `400`. |
+| `comparison_scope` | string | `section` searches the selected assignment or course and its children. `course` expands an assignment to its parent course. Both require `section_id`. `all` searches the full accessible archive. `batch` skips the archive. The default is `section` for a filed job and `all` otherwise. Invalid combinations return `400`. `use_memory=0` forces `batch`. In `gost_only` there is no comparison. |
 | `standard` | string | One standard per batch. Use `7.32-2017` (default) for reports or `7.0.97-2025` for organizational and administrative documents (beta). |
 | `document_type` | string | For `7.0.97-2025` choose `generic` (default), `letter`, `order`, `protocol` (minutes), `act` or `certificate`. |
 | `long_term` | boolean | For `7.0.97-2025`, set to `1` for documents kept over ten years. Raises the minimum left margin from 20 to 30 mm. Defaults to `0`. Application retention is unchanged. |
@@ -196,11 +212,12 @@ ID returned by the API for older jobs too, since their IDs can be longer.
   batch size limit.
 
 ### GET `/jobs`
-List visible jobs keyed by `job_id`. Add `?section_id=<id>` to list a personal
+List visible jobs keyed by `job_id`. Add `?section_id=<id>` to list jobs visible in a personal or group
 section and its assignments, or `?section_id=` for unfiled jobs including older
 records. A missing or foreign section returns `404`. Filed jobs include
 `section_id`, `section_label` and `section_parent_id`. Jobs launched in a
-section also retain `section_at_run` after a move or rename.
+section retain `section_at_run` after a move or rename. New jobs also return
+`comparison_scope` as used at launch (`null` for GOST-only jobs).
 
 This example uses a one-page test PDF
 with `gost=S2,F1`, `weights=S2:50,F1:100` and `scale=10`. Only `F1` passed.
@@ -425,8 +442,8 @@ curl -X DELETE -H "X-API-Key: $KEY" \
 ### GET `/memory`
 List visible fingerprint metadata, newest first. The response omits normalized
 text, image data and the separate text hash. Use the `owner` field to distinguish
-teachers. Section details are visible only for owners whose job history the
-caller can read. An empty `section_id` means unfiled or unavailable.
+teachers. Section details are visible for the caller's own sections, shared
+sections of their groups, and all sections with `see_all`. An empty `section_id` means unfiled or unavailable.
 
 ```json
 [

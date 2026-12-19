@@ -1,42 +1,49 @@
-{% macro picker(history=false) %}
+{% macro choices(history=false) %}
+<select id="section-select" name="section_id" autocomplete="off" {% if history %}hidden{% endif %}>
+  {% if history %}<option value="all">Все проверки</option>{% endif %}
+  <option value="" {% if 'section_id' in request.args and not selected_section %}selected{% endif %}>Без раздела</option>
+  {% for item in section_options %}
+  <option value="{{ item.section_id }}" data-parent="{{ item.parent_id }}" data-team="{{ item.team_id }}"
+          {% if item.section_id == selected_section %}selected{% endif %}>{{ item.label }}</option>
+  {% endfor %}
+</select>
+{% endmacro %}
+
+{% macro picker() %}
 <div class="section-picker">
   <label for="section-select">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
       <path d="M3 7V5a1 1 0 0 1 1-1h5l3 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
       <path d="M3 10h18"/>
     </svg>
-    Раздел
+    Куда сохранить проверку
   </label>
-  <div class="field">
-    <select id="section-select" name="section_id" autocomplete="off">
-      {% if history %}<option value="all">Все проверки</option>{% endif %}
-      <option value="" {% if 'section_id' in request.args and not selected_section %}selected{% endif %}>Без раздела</option>
-      {% for item in section_options %}
-      <option value="{{ item.section_id }}" data-parent="{{ item.parent_id }}" data-name="{{ item.name }}"
-              {% if item.section_id == selected_section %}selected{% endif %}>{{ item.label }}</option>
-      {% endfor %}
-    </select>
-  </div>
-  {% if can(user, 'run_checks') %}
-    <button class="btn{% if not history %} sm{% endif %}" type="button" id="section-create">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-      Создать раздел
-    </button>
-    {% if history %}
-      <button class="btn sm" type="button" id="section-rename" hidden>Переименовать</button>
-      <button class="btn sm danger" type="button" id="section-delete" hidden>Удалить раздел</button>
-      <a class="btn primary" id="section-start" href="{{ url_for('new_check') }}" hidden>Проверить в разделе</a>
-    {% endif %}
-  {% endif %}
+  <div class="field">{{ choices() }}</div>
+  <button class="btn sm" type="button" id="section-create">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+    Создать раздел
+  </button>
 </div>
 {% endmacro %}
 
 {% macro editor() %}
-{% if can(user, 'run_checks') %}
 <dialog class="modal" id="section-dialog" aria-labelledby="section-title">
   <form id="section-form">
     <div class="modal-head"><h2 id="section-title">Новый раздел</h2></div>
     <div class="modal-body">
+      {% if page == 'sections' %}
+      <input type="hidden" id="section-team" value="{{ team.team_id if team else '' }}">
+      <span class="hint">{{ team.name if team else 'Личные разделы' }}</span>
+      {% else %}
+      {% if section_groups and not editable_groups %}<span class="hint">Личные разделы</span>{% endif %}
+      <div class="field" {% if not editable_groups %}hidden{% endif %}>
+        <label for="section-team">Где создать</label>
+        <select id="section-team">
+          <option value="">Личные разделы</option>
+          {% for t in editable_groups %}<option value="{{ t.team_id }}">{{ t.name }}</option>{% endfor %}
+        </select>
+      </div>
+      {% endif %}
       <div class="field">
         <label for="section-name">Название</label>
         <input type="text" id="section-name" required maxlength="{{ section_name_max }}"
@@ -44,7 +51,12 @@
       </div>
       <div class="field" id="section-parent-field">
         <label for="section-parent">Вложить в раздел</label>
-        <select id="section-parent"></select>
+        <select id="section-parent">
+          <option value="">Не вкладывать</option>
+          {% for item in section_options if not item.parent_id %}
+          <option value="{{ item.section_id }}" data-team="{{ item.team_id }}">{{ item.name }}</option>
+          {% endfor %}
+        </select>
         <span class="hint">Для отдельного задания можно выбрать дисциплину.</span>
       </div>
       <p class="hint" id="section-error" role="alert" hidden></p>
@@ -55,5 +67,4 @@
     </div>
   </form>
 </dialog>
-{% endif %}
 {% endmacro %}
