@@ -82,33 +82,36 @@ ODT и DOC**. АЛЁНА собирает один автономный HTML-о�
 
 ## Как это работает
 
-```text
-   Файлы, ZIP или папка с работами
-                    |
-                    v
-   PDF напрямую, DOCX/ODT/DOC через LibreOffice
-                    |
-                    v
-Извлечение: текст, шрифты, поля, изображения
-        |           |            |
-        v           v            v
-      ГОСТ        Текст     Изображения
-   По профилю   5-граммы       pHash
-        |           |            |
-        |           +-----+------+
-        |                 |
-        |  Сравнение с архивом по выбору
-        |                 |
-        +--------+--------+
-                 |
-                 v
-    HTML-отчёт и, по выбору, отпечатки
-    PDF по запросу
+```mermaid
+flowchart TD
+    accTitle: Как АЛЁНА проверяет документы
+    accDescr: АЛЁНА проверяет оформление по ГОСТ. В полном режиме она также сравнивает текст и изображения. На всю партию создаётся один HTML-отчёт.
+
+    batch(["Файлы, папка или ZIP"])
+    batch --> pdf("PDF<br/>Без конвертации")
+    batch --> office("DOCX · ODT · DOC<br/>LibreOffice → PDF")
+    pdf & office --> pages("Разбор страниц PDF")
+
+    pages --> gost("Проверка по ГОСТ<br/>Структура и вёрстка")
+    pages -.-> match("Поиск совпадений<br/>Текст и изображения")
+    gost --> report(["HTML-отчёт по партии<br/>PDF по запросу"])
+    match -.-> report
+
+    classDef default fill:#f6f8fa,stroke:#8c979e,color:#1a1f1b
+    classDef check fill:#e8f1ea,stroke:#578568,color:#174124
+    classDef result fill:#015d1e,stroke:#35794a,color:#fff,font-weight:bold
+    class gost,match check
+    class report result
 ```
 
-Схема показывает полный режим. В режиме **Только ГОСТ** обе ветви сравнения
-пропускаются. Для проверки полей, шрифтов и нумерации нужны свёрстанные
-страницы. Если важна исходная вёрстка, загрузите PDF из редактора автора.
+Пунктиром показан поиск совпадений. В режиме **Только ГОСТ** АЛЁНА пропускает
+этот этап. В режиме **Заимствования и ГОСТ** она сравнивает работы внутри
+партии и, по выбору, с архивом. Для текста используются последовательности
+из пяти слов, для изображений — pHash. Отпечатки для будущих проверок можно
+сохранять в обоих режимах.
+
+Для проверки полей, шрифтов и нумерации нужны свёрстанные страницы.
+Если важна исходная вёрстка, загрузите PDF из редактора автора.
 LibreOffice может иначе разбить документ на страницы.
 
 **Пересдачи.** Если распознанные ФИО и группа совпадают, АЛЁНА пропускает
@@ -659,31 +662,33 @@ to no average and add no fingerprints.
 
 ## How it works
 
-```text
-   Files, ZIP or folder
-                    |
-                    v
- PDF directly, DOCX/ODT/DOC via LibreOffice
-                    |
-                    v
-Extraction: text, fonts, margins, images
-        |           |            |
-        v           v            v
-      GOST        Text        Images
-   By profile    5-grams       pHash
-        |           |            |
-        |           +-----+------+
-        |                 |
-        | Optional archive comparison
-        |                 |
-        +--------+--------+
-                 |
-                 v
-    HTML report and optional fingerprints
-    PDF on request
+```mermaid
+flowchart TD
+    accTitle: How ALENA checks documents
+    accDescr: ALENA checks formatting against GOST. Full mode also compares text and images. ALENA creates one HTML report for the batch.
+
+    batch(["Files, folder or ZIP"])
+    batch --> pdf("PDF<br/>No conversion")
+    batch --> office("DOCX · ODT · DOC<br/>LibreOffice → PDF")
+    pdf & office --> pages("Read PDF pages")
+
+    pages --> gost("GOST checks<br/>Structure and layout")
+    pages -.-> match("Similarity checks<br/>Text and images")
+    gost --> report(["HTML report per batch<br/>PDF on request"])
+    match -.-> report
+
+    classDef default fill:#f6f8fa,stroke:#8c979e,color:#1a1f1b
+    classDef check fill:#e8f1ea,stroke:#578568,color:#174124
+    classDef result fill:#015d1e,stroke:#35794a,color:#fff,font-weight:bold
+    class gost,match check
+    class report result
 ```
 
-The diagram shows full mode. GOST-only mode skips both comparisons.
+The dotted arrows show the similarity checks. **GOST only** skips this step.
+In **Borrowing and GOST** mode, ALENA compares submissions within the batch
+and optionally against the archive. It compares five-word sequences for text
+and pHash values for images. Both modes can save fingerprints for future checks.
+
 Margins, fonts and page numbers are measured on laid-out pages. LibreOffice
 may paginate the document differently from the author's editor. Upload a PDF
 from that editor to preserve the original layout.
